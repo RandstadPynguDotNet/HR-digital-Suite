@@ -1,0 +1,3164 @@
+# --- IMPORT DELLE LIBRERIE NECESSARIE ---
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from tkinter.scrolledtext import ScrolledText
+import pandas as pd
+import sqlite3
+import csv
+import os
+import sys
+import re
+from math import radians, sin, cos, sqrt, atan2
+import threading
+import queue
+from datetime import datetime, timedelta
+import logging
+import difflib
+
+# Import per la Mappa e i Grafici (Gestiti con try/except per robustezza)
+try:
+    import matplotlib
+    matplotlib.use('TkAgg')
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+    import numpy as np
+    MATPLOTLIB_AVAILABLE = True
+except ImportError:
+    MATPLOTLIB_AVAILABLE = False
+
+try:
+    import geopandas as gpd
+    from shapely.geometry import Point
+    GEOPANDAS_AVAILABLE = True
+except ImportError:
+    GEOPANDAS_AVAILABLE = False
+
+try:
+    from tkcalendar import DateEntry
+    TKCALENDAR_AVAILABLE = True
+except ImportError:
+    TKCALENDAR_AVAILABLE = False
+
+
+# --- COSTANTI GLOBALI ---
+# Database Aziende
+TABLE_AZIENDE = "aziende"
+TABLE_DIGITAL = "aziende_digital"
+COL_ID = "id"
+COL_NOME_AZIENDA = "nome_azienda"
+COL_COMUNE = "comune"
+COL_SETTORE = "settore"
+COL_MACROSETTORE = "macrosettore_db"
+COL_FATTURATO = "fatturato"
+COL_DECISION_MAKER = "decision_maker"
+COL_NOTE = "note"
+COL_CONTATTO_DECISION_MAKER = "contatto_decision_maker"
+COL_LINK_CARRIERE = "link_carriere"
+COL_PROVINCIA = "provincia"
+COL_FATTURATO_NUMERICO = "fatturato_numerico"
+COL_LAT = "latitudine"
+COL_LON = "longitudine"
+COL_DISTANZA = "distanza"
+COL_SIC1 = "sic1"
+COL_SIC2 = "sic2"
+COL_TECH_STACK = "tech_stack"
+COL_RATING = "rating"
+SIC_CODES_CSV = "SIC.csv"
+
+MACROSETTORI_LIST = [
+    "Non Specificato", "M1. Alimentare e Bevande", "M2. Metallurgia, Meccanica e Automotive",
+    "M3. HVAC (Riscaldamento, Ventilazione, Condizionamento)", "M4. Gomma e Materie Plastiche",
+    "M5. Chimica, Farmaceutica e Cosmetica", "M6. Legno, Mobile e Arredamento",
+    "M7. Moda, Tessile e Pelletteria", "M8. Occhialeria", "M9. Edilizia e Materiali da Costruzione",
+    "M10. Carta, Stampa ed Editoria", "M11. Oreficeria e Gioielleria",
+    "M12. Elettronica, Elettrotecnica e Informatica", "M13. Logistica e Trasporti",
+    "M14. Energia e Ambiente", "M15. Servizi alle Imprese", "M16. Servizi alla Persona",
+    "M17. Commercio", "M18. Altri Settori Manifatturieri"
+]
+
+PROVINCE_SIGLE_MAP = {
+    'PD': 'Padova', 'VI': 'Vicenza', 'VR': 'Verona', 'TV': 'Treviso', 'VE': 'Venezia', 'RO': 'Rovigo',
+    'BL': 'Belluno', 'UD': 'Udine', 'PN': 'Pordenone', 'TS': 'Trieste', 'GO': 'Gorizia',
+    'TN': 'Trento', 'BZ': 'Bolzano'
+}
+
+# Colori e Font
+BG_COLOR = "#ffffff"
+FG_COLOR = "#000000"
+RANDSTAD_BLUE = "#00308f"
+BUTTON_TEXT_COLOR = "white"
+FONT_BASE = ("Times New Roman", 11)
+FONT_BOLD = ("Times New Roman", 11, "bold")
+FONT_LABELFRAME = ("Times New Roman", 12, "bold")
+
+
+# --- FUNZIONI UTILITY A LIVELLO DI MODULO ---
+def get_application_path():
+    if getattr(sys, 'frozen', False):
+        application_path = os.path.dirname(sys.executable)
+    else:
+        try:
+            application_path = os.path.dirname(os.path.abspath(__file__))
+        except NameError:
+            application_path = os.getcwd()
+    return application_path
+
+
+# --- FINESTRA PER SELEZIONE MULTIPLA CON RICERCA ---
+class MultiSelectDialog(tk.Toplevel):
+    def __init__(self, parent, title, items, selected_items):
+        super().__init__(parent)
+        self.title(title)
+        self.geometry("400x500")
+        self.transient(parent)
+        self.grab_set()
+
+        self.result = None
+        self.all_items = items
+        self.selected_items = set(selected_items)
+
+        frame = ttk.Frame(self, padding="10")
+        frame.pack(expand=True, fill="both", pady=(0, 5))
+        frame.rowconfigure(1, weight=1)
+        frame.columnconfigure(0, weight=1)
+
+        self.search_var = tk.StringVar()
+        self.search_var.trace_add("write", self._on_search)
+        search_entry = ttk.Entry(frame, textvariable=self.search_var)
+        search_entry.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 5))
+
+        list_frame = ttk.Frame(frame)
+        list_frame.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        list_frame.rowconfigure(0, weight=1)
+        list_frame.columnconfigure(0, weight=1)
+
+        self.listbox = tk.Listbox(list_frame, selectmode='multiple', exportselection=False)
+        self.listbox.grid(row=0, column=0, sticky="nsew")
+
+        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=self.listbox.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.listbox.config(yscrollcommand=scrollbar.set)
+        
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(fill="x", padx=10, pady=5)
+
+        ttk.Button(btn_frame, text="OK", command=self.on_ok).pack(side="right", padx=5)
+        ttk.Button(btn_frame, text="Annulla", command=self.on_cancel).pack(side="right")
+
+        self._update_listbox()
+
+    def _on_search(self, *args):
+        self._update_listbox()
+
+    def _update_listbox(self):
+        search_term = self.search_var.get().lower()
+        self.listbox.delete(0, tk.END)
+        filtered_items = [item for item in self.all_items if search_term in item.lower()]
+        for item in filtered_items:
+            self.listbox.insert(tk.END, item)
+            if item in self.selected_items:
+                self.listbox.selection_set(self.listbox.size() - 1)
+
+    def on_ok(self):
+        self.result = [self.listbox.get(i) for i in self.listbox.curselection()]
+        self.destroy()
+
+    def on_cancel(self):
+        self.destroy()
+
+# --- FINESTRA AZIENDE TARGET (DOPPIO CLICK CANDIDATO) ---
+class TargetCompaniesDialog(tk.Toplevel):
+    def __init__(self, parent, app, cand_nome, cand_loc, cand_stack, cand_az_attuale):
+        super().__init__(parent)
+        self.app = app; self.cand_nome = cand_nome; self.cand_loc = cand_loc; self.cand_az_attuale = cand_az_attuale
+        self.cand_stack = [t.strip() for t in cand_stack.split(',') if t.strip()]
+        self.title(f"🎯 Target Aziende per {cand_nome} (Max 45km)"); self.geometry("1000x500"); self.transient(parent); self.grab_set(); self.focus_force()
+        
+        top_frame = ttk.Frame(self, padding=10); top_frame.pack(fill=tk.X)
+        ttk.Label(top_frame, text=f"Candidato: {cand_nome}", font=FONT_BOLD).pack(side=tk.LEFT, padx=5)
+        ttk.Button(top_frame, text="Esporta CSV", command=self.esporta_csv, style='Accent.TButton').pack(side=tk.RIGHT, padx=5)
+        
+        tree_frame = ttk.Frame(self, padding=10); tree_frame.pack(fill=tk.BOTH, expand=True)
+        cols = ('Azienda', 'Sede (Stimata)', 'Distanza (km)', 'Stack (Mappato da dipendenti)', 'Match Tech')
+        self.tree = ttk.Treeview(tree_frame, columns=cols, show='headings')
+        for c in cols: self.tree.heading(c, text=c)
+        self.tree.column('Azienda', width=200); self.tree.column('Stack (Mappato da dipendenti)', width=300)
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview); self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True); vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        self._esegui_ricerca_target()
+
+    def _esegui_ricerca_target(self):
+        coord_cand = self.app.get_coords_from_address(self.cand_loc)
+        if not coord_cand: return
+        aziende_tab2 = {}
+        for _, row in self.app.df_candidati.iterrows():
+            az = str(row.get('Azienda', '')).strip(); loc = str(row.get('Località_Norm', '')).strip(); st_str = str(row.get('Stack_Norm', '')).strip()
+            if az.lower() in ["", "/", "-", ".", "nd", "n.d.", "nessuna", "freelance"]: continue
+            if az not in aziende_tab2: aziende_tab2[az] = {'locs': [], 'stack': set()}
+            if loc and loc != '.': aziende_tab2[az]['locs'].append(loc)
+            if st_str and st_str != '.': aziende_tab2[az]['stack'].update([t.strip() for t in st_str.split(',') if t.strip()])
+        risultati = []
+        cand_stack_lower = [t.lower() for t in self.cand_stack]
+        for az_nome, data in aziende_tab2.items():
+            if az_nome.lower() == self.cand_az_attuale.lower() or not data['locs']: continue
+            sede_stimata = max(set(data['locs']), key=data['locs'].count)
+            coords_az = self.app.get_coords_from_address(sede_stimata)
+            if not coords_az: continue
+            dist = self.app._calcola_distanza(coord_cand[0], coord_cand[1], coords_az[0], coords_az[1])
+            if dist <= 45.0:
+                stack_az_lower = {t.lower() for t in data['stack']}
+                matched_techs = [t for t in cand_stack_lower if t in stack_az_lower]
+                if matched_techs: risultati.append({'azienda': az_nome, 'sede': sede_stimata, 'distanza': dist, 'stack_str': ", ".join(sorted(list(data['stack']))), 'match_count': len(matched_techs)})
+        risultati.sort(key=lambda x: (-x['match_count'], x['distanza']))
+        for r in risultati: self.tree.insert('', tk.END, values=(r['azienda'], r['sede'], f"{r['distanza']:.1f}", r['stack_str'], r['match_count']))
+
+    def esporta_csv(self):
+        items = self.tree.get_children()
+        if not items: return
+        fp = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")], initialfile=f"Target_{self.cand_nome}.csv")
+        if not fp: return
+        with open(fp, 'w', newline='', encoding='utf-8-sig') as f:
+            writer = csv.writer(f)
+            writer.writerow([self.tree.heading(c)['text'] for c in self.tree['columns']])
+            for item in items: writer.writerow(self.tree.item(item, 'values'))
+        messagebox.showinfo("Successo", "Esportazione target completata.")
+
+# --- FINESTRA POSIZIONI TARGET (CANDIDATO -> WEB CHASE) ---
+class TargetPositionsDialog(tk.Toplevel):
+    def __init__(self, parent, positions_list, cand_nome):
+        super().__init__(parent)
+        self.cand_nome = cand_nome
+        self.title(f"🎯 Posizioni Web Chase per: {cand_nome} (Max 50km)")
+        self.geometry("1100x500")
+        self.transient(parent)
+        self.grab_set()
+
+        top_frame = ttk.Frame(self, padding=10)
+        top_frame.pack(fill=tk.X)
+        ttk.Label(top_frame, text=f"Top Posizioni Web Chase per: {cand_nome}", font=FONT_BOLD).pack(side=tk.LEFT)
+        ttk.Button(top_frame, text="Esporta CSV", command=self.esporta_csv, style='Accent.TButton').pack(side=tk.RIGHT)
+
+        tree_frame = ttk.Frame(self, padding=10)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+
+        cols = ('Azienda', 'Ruolo', 'Sede', 'Distanza (km)', 'Stack Match', 'Score')
+        self.tree = ttk.Treeview(tree_frame, columns=cols, show='headings')
+        for c in cols: self.tree.heading(c, text=c)
+
+        self.tree.column('Azienda', width=200)
+        self.tree.column('Ruolo', width=250)
+        self.tree.column('Sede', width=120)
+        self.tree.column('Distanza (km)', width=80, anchor=tk.CENTER)
+        self.tree.column('Stack Match', width=250)
+        self.tree.column('Score', width=80, anchor=tk.CENTER)
+
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        for r in positions_list:
+            self.tree.insert('', tk.END, values=(r['Azienda'], r['Ruolo'], r['Sede'], f"{r['Distanza']:.1f}", r['Stack Match'], r['Score']))
+
+    def esporta_csv(self):
+        items = self.tree.get_children()
+        if not items: return
+        fp = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")], initialfile=f"Posizioni_Target_{self.cand_nome.replace(' ','_')}.csv")
+        if not fp: return
+        try:
+            with open(fp, 'w', newline='', encoding='utf-8-sig') as f:
+                writer = csv.writer(f)
+                writer.writerow([self.tree.heading(c)['text'] for c in self.tree['columns']])
+                for item in items: writer.writerow(self.tree.item(item, 'values'))
+            messagebox.showinfo("Successo", "Esportato")
+        except Exception as e: messagebox.showerror("Errore", f"{e}")
+
+# --- AZIONE 7: FINESTRA CANDIDATI TARGET (RICERCA INVERSA DA POSIZIONE DIGITAL) ---
+class TargetCandidatesDialog(tk.Toplevel):
+    def __init__(self, parent, candidates_list, pos_name, pos_ruolo):
+        super().__init__(parent)
+        self.title(f"🏆 Match Ideali per: {pos_name} - {pos_ruolo}")
+        self.geometry("1000x500")
+        self.transient(parent)
+        self.grab_set()
+        
+        lbl = ttk.Label(self, text=f"Trovati {len(candidates_list)} candidati compatibili (entro 50km e con stack in comune).", font=FONT_BOLD)
+        lbl.pack(pady=10, padx=10, anchor='w')
+        
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(fill=tk.X, padx=10, pady=5)
+        ttk.Button(btn_frame, text="Esporta CSV", command=self.esporta_csv, style='Accent.TButton').pack(side=tk.RIGHT)
+        
+        tree_frame = ttk.Frame(self, padding=10)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+        
+        self.cols = ('Candidato', 'Azienda Attuale', 'Job Title', 'Distanza (km)', 'Stack Match', 'Score')
+        self.tree = ttk.Treeview(tree_frame, columns=self.cols, show='headings')
+        for c in self.cols: self.tree.heading(c, text=c)
+        
+        self.tree.column('Candidato', width=150)
+        self.tree.column('Azienda Attuale', width=150)
+        self.tree.column('Job Title', width=200)
+        self.tree.column('Distanza (km)', width=100, anchor=tk.CENTER)
+        self.tree.column('Stack Match', width=250)
+        self.tree.column('Score', width=100, anchor=tk.CENTER)
+        
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        for r in candidates_list:
+            self.tree.insert('', tk.END, values=(
+                r.get('Candidato', ''),
+                r.get('Azienda', ''),
+                r.get('Job Title', ''),
+                f"{r.get('Distanza', 0):.1f}",
+                r.get('Stack Match', ''),
+                f"{r.get('Score', 0):.1f}"
+            ))
+
+    def esporta_csv(self):
+        items = self.tree.get_children()
+        if not items: return
+        fp = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")], initialfile="Match_Candidati.csv")
+        if not fp: return
+        with open(fp, 'w', newline='', encoding='utf-8-sig') as f:
+            writer = csv.writer(f)
+            writer.writerow([self.tree.heading(c)['text'] for c in self.tree['columns']])
+            for item in items: writer.writerow(self.tree.item(item, 'values'))
+        messagebox.showinfo("Successo", "Esportazione completata.")
+
+
+# --- FINESTRA RICERCA INVERSA STACK -> AZIENDE ---
+class ReverseStackDialog(tk.Toplevel):
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.title("Ricerca Inversa Aziende per Stack IT")
+        self.geometry("900x600")
+        self.transient(parent)
+        self.config(bg=BG_COLOR)
+        
+        top_frame = ttk.Frame(self, padding=10)
+        top_frame.pack(fill=tk.X)
+        
+        ttk.Label(top_frame, text="Stack (es. Python, React):").grid(row=0, column=0, padx=5, pady=5, sticky='w')
+        self.entry_stack = ttk.Entry(top_frame, width=20)
+        self.entry_stack.grid(row=0, column=1, padx=5, pady=5, sticky='w')
+        if app.filter_cand_stack.get():
+            self.entry_stack.insert(0, app.filter_cand_stack.get())
+            
+        ttk.Label(top_frame, text="Partenza (Comune):").grid(row=0, column=2, padx=5, pady=5, sticky='w')
+        self.entry_partenza = ttk.Entry(top_frame, width=20)
+        self.entry_partenza.grid(row=0, column=3, padx=5, pady=5, sticky='w')
+        
+        ttk.Label(top_frame, text="Raggio:").grid(row=0, column=4, padx=5, pady=5, sticky='w')
+        self.combo_raggio = ttk.Combobox(top_frame, values=['', '15 km', '30 km', '50 km', '100 km'], width=8, state='readonly')
+        self.combo_raggio.grid(row=0, column=5, padx=5, pady=5, sticky='w')
+        
+        self.btn_cerca = ttk.Button(top_frame, text="Cerca Aziende", command=self.esegui_ricerca, style='Accent.TButton')
+        self.btn_cerca.grid(row=0, column=6, padx=15, pady=5)
+        
+        self.btn_export = ttk.Button(top_frame, text="Esporta CSV", command=self.esporta_csv)
+        self.btn_export.grid(row=0, column=7, padx=5, pady=5)
+        
+        tree_frame = ttk.Frame(self, padding=10)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+        
+        cols = ('Azienda', 'Comune', 'Provincia', 'Distanza (km)', 'N. Candidati con Stack')
+        self.tree = ttk.Treeview(tree_frame, columns=cols, show='headings')
+        for c in cols: self.tree.heading(c, text=c)
+        self.tree.column('Azienda', width=250)
+        self.tree.column('Comune', width=150)
+        self.tree.column('Provincia', width=80, anchor=tk.CENTER)
+        self.tree.column('Distanza (km)', width=100, anchor=tk.E)
+        self.tree.column('N. Candidati con Stack', width=150, anchor=tk.CENTER)
+        
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        
+    def esegui_ricerca(self):
+        for item in self.tree.get_children(): self.tree.delete(item)
+        
+        stack_input = self.entry_stack.get().strip()
+        if not stack_input:
+            messagebox.showwarning("Attenzione", "Inserisci una o più tecnologie nel campo 'Stack'.")
+            return
+            
+        partenza = self.entry_partenza.get().strip()
+        raggio_str = self.combo_raggio.get().replace(" km", "")
+        raggio_km = int(raggio_str) if raggio_str.isdigit() else 0
+        
+        coord_partenza = None
+        if partenza and raggio_km > 0:
+            coord_partenza = self.app.get_coords_from_address(partenza)
+            if not coord_partenza:
+                messagebox.showwarning("Errore Geografico", f"Comune di partenza '{partenza}' non trovato.")
+                raggio_km = 0
+        
+        df = self.app.df_candidati
+        if df is None or df.empty:
+            messagebox.showinfo("Nessun Dato", "Devi prima importare i candidati nel Tab 2.")
+            return
+            
+        techs = [t.strip() for t in stack_input.split(',') if t.strip()]
+        pattern_list = [r'(?<![a-zA-Z0-9_+#])' + re.escape(tech) + r'(?![a-zA-Z0-9_+#])' for tech in techs]
+        combined_pattern = '|'.join(pattern_list)
+        
+        df_matched = df[df['Stack_Norm'].str.contains(combined_pattern, regex=True, case=False, na=False)]
+        
+        if df_matched.empty:
+            messagebox.showinfo("Risultati", f"Nessun candidato trovato per le tecnologie specificate.")
+            return
+            
+        invalid_names = ["", "/", "-", "nd", "n.d.", "nessuna", "freelance", "."]
+        aziende_cand = df_matched[~df_matched['Azienda'].str.strip().str.lower().isin(invalid_names)]
+        cand_counts = aziende_cand.groupby('Azienda').size().to_dict()
+        
+        risultati = []
+        
+        with sqlite3.connect(self.app.DB_NAME) as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            
+            for azienda, count in cand_counts.items():
+                cur.execute(f"SELECT comune, provincia, latitudine, longitudine FROM {TABLE_AZIENDE} WHERE LOWER(nome_azienda) = ?", (azienda.lower().strip(),))
+                row = cur.fetchone()
+                comune, prov, lat, lon = "", "", None, None
+                
+                if row:
+                    comune = row['comune'] or ""
+                    prov = row['provincia'] or ""
+                    lat = row['latitudine']
+                    lon = row['longitudine']
+                else:
+                    locs = aziende_cand[aziende_cand['Azienda'] == azienda]['Località_Norm']
+                    if not locs.empty:
+                        comune_cand = locs.mode()[0] if not locs.mode().empty else locs.iloc[0]
+                        comune = str(comune_cand).split('(')[0].strip()
+                        coords = self.app.get_coords_from_address(comune)
+                        if coords: lat, lon = coords
+                            
+                distanza = float('inf')
+                if coord_partenza and lat and lon:
+                    distanza = self.app._calcola_distanza(coord_partenza[0], coord_partenza[1], lat, lon)
+                    
+                if raggio_km > 0 and distanza > raggio_km: continue
+                    
+                risultati.append({'azienda': azienda, 'comune': comune, 'prov': prov, 'distanza': distanza, 'count': count})
+                
+        risultati.sort(key=lambda x: (x['distanza'] if x['distanza'] != float('inf') else 9999, -x['count']))
+        for r in risultati:
+            dist_str = f"{r['distanza']:.1f}" if r['distanza'] != float('inf') else ""
+            self.tree.insert('', tk.END, values=(r['azienda'], r['comune'], r['prov'], dist_str, r['count']))
+            
+        self.title(f"Ricerca Inversa Aziende per Stack IT - Trovate {len(risultati)} aziende")
+
+    def esporta_csv(self):
+        items = self.tree.get_children()
+        if not items:
+            messagebox.showinfo("Info", "Nessun dato da esportare.")
+            return
+        default_fn = f"aziende_stack_{self.entry_stack.get().strip()}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        filepath = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")], initialfile=default_fn)
+        if not filepath: return
+        try:
+            headers = [self.tree.heading(c)['text'] for c in self.tree['columns']]
+            with open(filepath, 'w', newline='', encoding='utf-8-sig') as f:
+                writer = csv.writer(f)
+                writer.writerow(headers)
+                for item in items: writer.writerow(self.tree.item(item, 'values'))
+            messagebox.showinfo("Successo", f"Esportazione completata in:\n{filepath}")
+        except Exception as e:
+            messagebox.showerror("Errore", f"Impossibile esportare: {e}")
+
+
+# --- COMPONENTI DELLA MAPPA E DETTAGLI (TAB 3) ---
+
+class SpeedometerGauge(ttk.Frame):
+    def __init__(self, parent, title=""):
+        super().__init__(parent)
+        if not MATPLOTLIB_AVAILABLE: return
+        self.fig = Figure(figsize=(3, 1.5), dpi=100, facecolor='#f0f0f0')
+        self.ax = self.fig.add_subplot(111, polar=True)
+        self.ax.set_facecolor('#f0f0f0')
+        self.ax.set_thetamax(180); self.ax.set_thetamin(0)
+        self.ax.set_yticklabels([]); self.ax.set_xticklabels([]); self.ax.grid(False)
+        self.fig.text(0.5, 0.05, title, ha='center', va='center', fontsize=10, weight='bold')
+        self.ax.barh(1, width=np.deg2rad(72), left=np.deg2rad(108), color='#2ca02c', alpha=0.8)
+        self.ax.barh(1, width=np.deg2rad(72), left=np.deg2rad(36), color='#ff7f0e', alpha=0.8)
+        self.ax.barh(1, width=np.deg2rad(36), left=np.deg2rad(0), color='#d62728', alpha=0.8)
+        self.arrow, = self.ax.plot([0, 0], [0, 1], 'k-', linewidth=2)
+        self.canvas = FigureCanvasTkAgg(self.fig, master=self)
+        self.canvas.draw()
+        self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.set_value(0)
+        
+    def set_value(self, value, max_value=150):
+        if not MATPLOTLIB_AVAILABLE: return
+        value = 0 if pd.isna(value) else value
+        if value > max_value: value = max_value
+        if value < 0: value = 0
+        angle = 180 - (value / max_value * 180)
+        theta = np.deg2rad(angle)
+        self.arrow.set_data([theta, theta], [0, 1])
+        self.canvas.draw()
+
+class AddSignalDialog(tk.Toplevel):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("Aggiungi Nuova Segnalazione Stress")
+        self.geometry("450x350")
+        self.transient(parent)
+        self.grab_set()
+        self.result = None
+        frame = ttk.Frame(self, padding="10")
+        frame.pack(expand=True, fill="both")
+        frame.columnconfigure(1, weight=1)
+        fields = {"DATA": "Data:", "RUOLO": "Ruolo:", "MACRORUOLO": "Macroruolo:",
+                  "REGIONE": "Regione:", "MACROPROVINCIA": "Macroprovincia (Sigla):", "VALORE": "Valore (RAL):"}
+        self.entries = {}
+        for i, (key, label) in enumerate(fields.items()):
+            ttk.Label(frame, text=label).grid(row=i, column=0, sticky="w", pady=5, padx=5)
+            if key == "DATA":
+                if TKCALENDAR_AVAILABLE:
+                    widget = DateEntry(frame, date_pattern='dd/mm/yyyy', width=38)
+                else:
+                    widget = ttk.Entry(frame, width=40)
+                    widget.insert(0, datetime.now().strftime("%d/%m/%Y"))
+            elif key == "REGIONE": 
+                widget = ttk.Combobox(frame, values=["Veneto", "Friuli Venezia-Giulia", "Trentino Alto Adige"], width=38)
+            else: 
+                widget = ttk.Entry(frame, width=40)
+            widget.grid(row=i, column=1, sticky="ew", padx=5)
+            self.entries[key] = widget
+        btn_frame = ttk.Frame(frame)
+        btn_frame.grid(row=len(fields), column=0, columnspan=2, pady=20)
+        ttk.Button(btn_frame, text="Salva", command=self.on_ok).pack(side="left", padx=10)
+        ttk.Button(btn_frame, text="Annulla", command=self.on_cancel).pack(side="left")
+        
+    def on_ok(self):
+        self.result = {key: widget.get() for key, widget in self.entries.items()}
+        if TKCALENDAR_AVAILABLE:
+            self.result['DATA'] = self.entries['DATA'].get_date()
+        else:
+            try: self.result['DATA'] = datetime.strptime(self.result['DATA'], "%d/%m/%Y").date()
+            except: self.result['DATA'] = datetime.now().date()
+        self.result['DOVE'] = 'Inserimento Manuale'
+        self.destroy()
+        
+    def on_cancel(self):
+        self.destroy()
+
+class ProvinceCompaniesWindow(tk.Toplevel):
+    def __init__(self, parent, app, province_name):
+        super().__init__(parent)
+        self.app = app
+        self.title(f"Analisi Aziende: {province_name}")
+        self.geometry("1200x800")
+        self.transient(parent)
+        self.grab_set()
+        self.province_name = province_name
+        self.tree = None
+        self.data_df = None
+        self._create_gui()
+        self.carica_aziende_per_provincia()
+
+    def _create_gui(self):
+        main_frame = ttk.Frame(self)
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        main_frame.columnconfigure(1, weight=3)
+        main_frame.rowconfigure(1, weight=1)
+        stats_frame = ttk.Labelframe(main_frame, text="Statistiche Provincia", padding=10)
+        stats_frame.grid(row=0, column=0, rowspan=2, padx=(0, 10), pady=0, sticky="nsew")
+        stats_frame.rowconfigure(0, weight=1)
+        stats_frame.columnconfigure(0, weight=1)
+        self.stats_text = ScrolledText(stats_frame, wrap=tk.WORD, font=FONT_BASE, state="disabled", bg="#f0f0f0", relief=tk.FLAT)
+        self.stats_text.pack(expand=True, fill="both")
+        filter_frame = ttk.Labelframe(main_frame, text="Filtri Aziende", padding=10)
+        filter_frame.grid(row=0, column=1, padx=0, pady=(0, 5), sticky="ew")
+        ttk.Label(filter_frame, text="Nome:").grid(row=0, column=0, sticky='w', padx=5, pady=2)
+        self.filter_nome_entry = ttk.Entry(filter_frame, width=20)
+        self.filter_nome_entry.grid(row=0, column=1, padx=5, pady=2)
+        ttk.Label(filter_frame, text="Comune:").grid(row=0, column=2, sticky='w', padx=5, pady=2)
+        self.filter_comune_entry = ttk.Entry(filter_frame, width=20)
+        self.filter_comune_entry.grid(row=0, column=3, padx=5, pady=2)
+        self.btn_apply = ttk.Button(filter_frame, text="Applica Filtri", command=self.carica_aziende_per_provincia)
+        self.btn_apply.grid(row=0, column=4, padx=10, pady=2)
+        self.btn_reset = ttk.Button(filter_frame, text="Reset", command=self._reset_filters)
+        self.btn_reset.grid(row=0, column=5, padx=5, pady=2)
+        tree_frame = ttk.Labelframe(main_frame, text=f"Aziende in {self.province_name}", padding=10)
+        tree_frame.grid(row=1, column=1, padx=0, pady=0, sticky="nsew")
+        
+        cols_to_display = [c for c in self.app.columns_display_config if c[5] != COL_DISTANZA]
+        cols = [c[0] for c in cols_to_display]
+        self.tree = ttk.Treeview(tree_frame, columns=cols, show='headings', selectmode='extended')
+        for tree_id, head, width, stretch, anchor, _ in cols_to_display:
+            self.tree.heading(tree_id, text=head)
+            self.tree.column(tree_id, width=width, stretch=stretch, anchor=anchor, minwidth=max(30, width // 2))
+            
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        hsb = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.tree.grid(row=0, column=0, sticky='nsew')
+        vsb.grid(row=0, column=1, sticky='ns')
+        hsb.grid(row=1, column=0, sticky='ew')
+        tree_frame.grid_rowconfigure(0, weight=1)
+        tree_frame.grid_columnconfigure(0, weight=1)
+
+    def _reset_filters(self):
+        self.filter_nome_entry.delete(0, tk.END)
+        self.filter_comune_entry.delete(0, tk.END)
+        self.carica_aziende_per_provincia()
+
+    def carica_aziende_per_provincia(self):
+        if self.tree:
+            for item in self.tree.get_children(): self.tree.delete(item)
+        filter_nome = self.filter_nome_entry.get().strip()
+        filter_comune = self.filter_comune_entry.get().strip()
+        prov_code = self.app.prov_code_map.get(self.province_name, self.province_name[:2].upper()) 
+        query = f"SELECT * FROM {TABLE_AZIENDE} WHERE {COL_PROVINCIA} = ? "
+        params = [prov_code]
+        if filter_nome: query += f"AND {COL_NOME_AZIENDA} LIKE ? "; params.append(f"%{filter_nome}%")
+        if filter_comune: query += f"AND {COL_COMUNE} LIKE ? "; params.append(f"%{filter_comune}%")
+        try:
+            with sqlite3.connect(self.app.DB_NAME) as conn:
+                conn.row_factory = sqlite3.Row
+                df = pd.read_sql_query(query, conn, params=tuple(params))
+            self.data_df = df
+            cols_to_display = [c for c in self.app.columns_display_config if c[5] != COL_DISTANZA]
+            
+            for index, r_data in self.data_df.iterrows():
+                vals = []
+                for _, _, _, _, _, db_col_name_cfg in cols_to_display:
+                    vals.append(r_data.get(db_col_name_cfg, ""))
+                self.tree.insert('', tk.END, values=tuple(vals))
+            self._aggiorna_statistiche()
+        except Exception as e:
+            messagebox.showerror("Errore DB", f"Errore caricamento aziende: {e}")
+
+    def _aggiorna_statistiche(self):
+        self.stats_text.config(state="normal")
+        self.stats_text.delete("1.0", tk.END)
+        if self.data_df is None or self.data_df.empty:
+            self.stats_text.insert(tk.END, "Nessuna azienda trovata.")
+            self.stats_text.config(state="disabled")
+            return
+        total_companies = len(self.data_df)
+        fatturato_valid = pd.to_numeric(self.data_df[COL_FATTURATO_NUMERICO], errors='coerce').dropna()
+        fatturato_valid = fatturato_valid[fatturato_valid > 0]
+        avg_fatturato = fatturato_valid.mean() if not fatturato_valid.empty else 0
+        macro_counts = self.data_df[COL_MACROSETTORE].fillna("Non Specificato").value_counts()
+        stats_text = f"RIEPILOGO PER {self.province_name.upper()}\n======================\n\n"
+        stats_text += f"Totale Aziende: {total_companies}\n\nFatturato Medio: {avg_fatturato / 1e6:,.1f} M €\n\n"
+        stats_text += "Per Macrosettore:\n-------------------------\n"
+        for sector, count in macro_counts.sort_index().items():
+            stats_text += f"- {sector or 'Non Specificato'}: {count}\n"
+        self.stats_text.insert("1.0", stats_text)
+        self.stats_text.config(state="disabled")
+
+class ProvinceTurnoverDetailsWindow(tk.Toplevel):
+    def __init__(self, parent, app, province_name, data_df):
+        super().__init__(parent)
+        self.app = app
+        self.title(f"Statistiche Fatturato: {province_name}")
+        self.geometry("950x600")
+        self.transient(parent)
+        self.grab_set()
+        self.province_name = province_name
+        self.data_df = data_df
+        self._create_gui()
+        self._populate_data()
+
+    def _create_gui(self):
+        main_frame = ttk.Frame(self, padding="10")
+        main_frame.pack(fill=tk.BOTH, expand=True)
+        tree_frame = ttk.Labelframe(main_frame, text=f"Dettaglio Macrosettori in {self.province_name}", padding=10)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+        self.cols = ('Macrosettore', 'Numero Aziende', 'Fatturato Medio', 'Fatturato Mediano')
+        self.tree = ttk.Treeview(tree_frame, columns=self.cols, show='headings')
+        for col in self.cols: self.tree.heading(col, text=col); self.tree.column(col, width=200)
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+    def _populate_data(self):
+        if self.data_df is None or self.data_df.empty: return
+        if 'mean' in self.data_df.columns: 
+             for index, row in self.data_df.iterrows():
+                 mean_val = f"{row['mean'] / 1e6:,.2f} M€"
+                 median_val = f"{row['median'] / 1e6:,.2f} M€"
+                 self.tree.insert('', tk.END, values=(row['Macrosettore'], row['count'], mean_val, median_val))
+
+class ProvinceDemandDetailsWindow(tk.Toplevel):
+    def __init__(self, parent, app, province_name, province_data_df):
+        super().__init__(parent)
+        self.app = app
+        self.title(f"Dettaglio Offerte/Candidati: {province_name}")
+        self.geometry("1000x750")
+        self.transient(parent)
+        self.grab_set()
+        self.province_name = province_name
+        self.data_df = province_data_df
+        self.col_skill_name = None
+        self._create_gui()
+        self._populate_data(self.data_df)
+
+    def _create_gui(self):
+        main_frame = ttk.Frame(self, padding="10")
+        main_frame.pack(fill=tk.BOTH, expand=True)
+        
+        is_supply = 'NOME AZIENDA' not in self.data_df.columns if not self.data_df.empty else True
+        
+        ttk.Label(main_frame, text=f"Totale Voci Trovate: {len(self.data_df)}", font=FONT_BOLD).pack(pady=(0, 10))
+        tree_frame = ttk.Labelframe(main_frame, text=f"Elenco ({self.province_name})", padding=10)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+        
+        if not is_supply: # Demand (WebChase)
+             cols = ('Azienda', 'Ruolo', 'Sede', 'Data')
+        else: # Supply (Candidati)
+             cols = ('Candidato', 'Job Title', 'Località', 'Stack', 'Azienda Attuale')
+             
+        self.tree = ttk.Treeview(tree_frame, columns=cols, show='headings')
+        for c in cols: self.tree.heading(c, text=c)
+        if is_supply: self.tree.column('Stack', width=250)
+
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+    def _populate_data(self, df_to_show):
+        for item in self.tree.get_children(): self.tree.delete(item)
+        if df_to_show.empty: return
+        
+        is_supply = 'NOME AZIENDA' not in df_to_show.columns
+        
+        if not is_supply:
+            for _, row in df_to_show.iterrows():
+                az = row.get('NOME AZIENDA', 'N/D')
+                ruolo = row.get('RUOLO', 'N/D')
+                sede = row.get('SEDE', 'N/D')
+                data_val = row.get('dt_parsed', '')
+                data_str = data_val.strftime('%d/%m/%Y') if pd.notna(data_val) and hasattr(data_val, 'strftime') else "N/D"
+                self.tree.insert('', 'end', values=(az, ruolo, sede, data_str))
+        else:
+            # AZIONE 1: Fix Bug Nomi Candidati Mappa
+            for _, row in df_to_show.iterrows():
+                nome = str(row.get('Nome', 'N/D'))
+                job = str(row.get('Job title', 'N/D'))
+                loc = str(row.get('Località_Norm', 'N/D'))
+                stack = str(row.get('Stack_Norm', 'N/D'))
+                az = str(row.get('Azienda', 'N/D'))
+                self.tree.insert('', 'end', values=(nome, job, loc, stack, az))
+
+
+class ProvinceStressDetailsWindow(tk.Toplevel):
+    def __init__(self, parent, app, province_name, province_data_df):
+        super().__init__(parent)
+        self.app = app
+        self.title(f"Dettagli Segnalazioni HR Stress: {province_name}")
+        self.geometry("900x600")
+        self.transient(parent)
+        self.grab_set()
+        self.province_name = province_name
+        self.data_df = province_data_df
+        self._create_gui()
+        self._populate_data()
+        
+    def _create_gui(self):
+        main_frame = ttk.Frame(self, padding="10")
+        main_frame.pack(fill=tk.BOTH, expand=True)
+        main_frame.rowconfigure(1, weight=1)
+        main_frame.columnconfigure(0, weight=1)
+        stats_frame = ttk.Labelframe(main_frame, text="Statistiche Rapide", padding=10)
+        stats_frame.grid(row=0, column=0, padx=0, pady=(0, 10), sticky="ew")
+        self.stats_label = ttk.Label(stats_frame, text="Caricamento...", justify=tk.LEFT, font=FONT_BASE)
+        self.stats_label.pack(anchor="w")
+        tree_frame = ttk.Labelframe(main_frame, text=f"Segnalazioni per {self.province_name}", padding=10)
+        tree_frame.grid(row=1, column=0, sticky="nsew")
+        cols = ('data', 'ruolo', 'macroruolo', 'ral', 'giorni')
+        headings = ('Data', 'Ruolo Segnalato', 'Macroruolo', 'RAL Indicativa', 'Giorni Trascorsi')
+        widths = (100, 200, 180, 120, 120)
+        self.tree = ttk.Treeview(tree_frame, columns=cols, show='headings')
+        for col, heading, width in zip(cols, headings, widths):
+            self.tree.heading(col, text=heading)
+            self.tree.column(col, width=width, anchor=tk.W)
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.grid(row=0, column=0, sticky='nsew')
+        vsb.grid(row=0, column=1, sticky='ns')
+        tree_frame.grid_rowconfigure(0, weight=1)
+        tree_frame.grid_columnconfigure(0, weight=1)
+        
+    def _populate_data(self):
+        if self.data_df is None or self.data_df.empty:
+            self.stats_label.config(text="Nessuna segnalazione trovata per questa provincia.")
+            return
+        total_signals = len(self.data_df)
+        if not pd.api.types.is_datetime64_any_dtype(self.data_df['DATA']):
+             self.data_df['DATA'] = pd.to_datetime(self.data_df['DATA'], errors='coerce')
+        valid_dates = self.data_df['DATA'].dropna()
+        last_signal_date = valid_dates.max().strftime('%d/%m/%Y') if not valid_dates.empty else "N/D"
+        stats_text = (f"Totale Segnalazioni: {total_signals}\n"
+                      f"Ultima Segnalazione: {last_signal_date}")
+        self.stats_label.config(text=stats_text)
+        df_sorted = self.data_df.sort_values(by='DATA', ascending=False)
+        today = datetime.now()
+        for _, row in df_sorted.iterrows():
+            data_val = row['DATA']
+            data_str = data_val.strftime('%d/%m/%Y') if pd.notna(data_val) else "N/D"
+            giorni_trascorsi = (today.date() - data_val.date()).days if pd.notna(data_val) else ""
+            ruolo = row.get('RUOLO', 'N/D')
+            macroruolo = row.get('MACRORUOLO', 'N/D')
+            valore = row.get('VALORE', 'N/D')
+            vals = (data_str, ruolo, macroruolo, valore, giorni_trascorsi)
+            self.tree.insert('', tk.END, values=vals)
+
+class TrivenetoMapCanvas(ttk.Frame):
+    def __init__(self, parent, app_controller):
+        super().__init__(parent)
+        self.app_controller = app_controller
+        if not MATPLOTLIB_AVAILABLE:
+            ttk.Label(self, text="Libreria Matplotlib non disponibile. Impossibile caricare la mappa.").pack()
+            return
+        self.fig = Figure(figsize=(8, 6), dpi=100, facecolor='#f0f0f0')
+        self.ax = self.fig.add_subplot(111)
+        self.ax.set_facecolor('#f0f0f0')
+        self.canvas = FigureCanvasTkAgg(self.fig, master=self)
+        self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.current_mode = None
+        self.triveneto_gdf = None
+        
+        if GEOPANDAS_AVAILABLE:
+            try:
+                shapefile_name = "limits_IT_provinces.geojson"
+                shapefile_path = os.path.join(self.app_controller.APP_PATH, shapefile_name)
+                if not os.path.exists(shapefile_path):
+                    self.triveneto_gdf = gpd.GeoDataFrame()
+                else:
+                    world = gpd.read_file(shapefile_path)
+                    regioni_triveneto = ["Veneto", "Friuli-Venezia Giulia", "Trentino-Alto Adige/Südtirol"]
+                    self.triveneto_gdf = world[world['reg_name'].isin(regioni_triveneto)].copy()
+                    self.triveneto_gdf['prov_name'] = self.triveneto_gdf['prov_name'].replace({'Bolzano/Bozen': 'Bolzano'})
+                    self.draw_map(mode=None)
+            except Exception as e:
+                self.triveneto_gdf = gpd.GeoDataFrame()
+                logging.error(f"Errore caricamento shapefile: {e}", exc_info=True)
+        else:
+            self.triveneto_gdf = None
+            
+        self.canvas.draw()
+        self.canvas.mpl_connect('button_press_event', self.on_click)
+
+    def on_click(self, event):
+        if event.xdata is None or event.ydata is None or self.triveneto_gdf is None or self.triveneto_gdf.empty: return
+        click_point = Point(event.xdata, event.ydata)
+        clicked_province = None
+        for idx, row in self.triveneto_gdf.iterrows():
+            if row.geometry.contains(click_point):
+                clicked_province = row['prov_name']
+                break
+        if clicked_province:
+            if self.current_mode == 'stress':
+                self.app_controller.show_province_stress_details(clicked_province)
+            elif self.current_mode == 'sales':
+                self.app_controller.show_province_turnover_details(clicked_province)
+            elif self.current_mode == 'demand':
+                self.app_controller.show_province_demand_details(clicked_province)
+            elif self.current_mode == 'supply':
+                self.app_controller.show_province_supply_details(clicked_province)
+            else:
+                self.app_controller.show_province_companies_details(clicked_province)
+
+    def draw_map(self, data_df=None, mode='stress'):
+        self.current_mode = mode
+        self.ax.clear()
+        if self.triveneto_gdf is None or self.triveneto_gdf.empty:
+            self.ax.text(0.5, 0.5, "Dati mappa (geojson) o libreria (geopandas) non disponibili.", ha='center', va='center')
+            self.canvas.draw()
+            return
+        
+        merged_gdf = self.triveneto_gdf.copy()
+        if data_df is not None and not data_df.empty:
+            if 'Provincia' in data_df.columns:
+                merged_gdf = merged_gdf.merge(data_df, left_on='prov_name', right_on='Provincia', how='left')
+
+        if mode == 'stress' and 'STRESS_LEVEL' in merged_gdf.columns:
+            color_map = {'1 - Alto': 'red', '2 - Medio': 'orange', '3 - Basso': 'green', '4 - Nessuno': '#cccccc'}
+            merged_gdf['plot_color'] = merged_gdf['STRESS_LEVEL'].fillna('4 - Nessuno').apply(lambda x: color_map.get(str(x), '#cccccc'))
+        
+        elif mode == 'sales' and 'AverageFatturato' in merged_gdf.columns:
+             min_val = merged_gdf['AverageFatturato'].min()
+             max_val = merged_gdf['AverageFatturato'].max()
+             def get_sales_color(val):
+                 if pd.isna(val): return '#cccccc'
+                 norm = (val - min_val) / (max_val - min_val) if max_val > min_val else 0
+                 return matplotlib.colormaps.get_cmap('Blues')(norm)
+             merged_gdf['plot_color'] = merged_gdf['AverageFatturato'].apply(get_sales_color)
+        
+        elif mode == 'demand' and 'DemandCount' in merged_gdf.columns:
+             max_val = merged_gdf['DemandCount'].max()
+             def get_demand_color(val):
+                 if pd.isna(val) or val == 0: return '#cccccc'
+                 norm = val / max_val if max_val > 0 else 0
+                 return matplotlib.colormaps.get_cmap('Purples')(norm)
+             merged_gdf['plot_color'] = merged_gdf['DemandCount'].apply(get_demand_color)
+             
+        elif mode == 'supply' and 'CandidateCount' in merged_gdf.columns:
+             max_val = merged_gdf['CandidateCount'].max()
+             def get_supply_color(val):
+                 if pd.isna(val) or val == 0: return '#cccccc'
+                 norm = val / max_val if max_val > 0 else 0
+                 return matplotlib.colormaps.get_cmap('Greens')(norm)
+             merged_gdf['plot_color'] = merged_gdf['CandidateCount'].apply(get_supply_color)
+
+        elif mode == 'macrosector' and 'MostCommonMacrosector' in merged_gdf.columns:
+            unique_sectors = merged_gdf['MostCommonMacrosector'].unique()
+            cmap = matplotlib.colormaps.get_cmap('tab20')
+            sector_color_map = {sec: cmap(i/len(unique_sectors)) for i, sec in enumerate(unique_sectors)}
+            merged_gdf['plot_color'] = merged_gdf['MostCommonMacrosector'].map(sector_color_map).fillna('#cccccc')
+        else:
+            merged_gdf['plot_color'] = '#cccccc'
+
+        merged_gdf.plot(ax=self.ax, color=merged_gdf['plot_color'], edgecolor='white', linewidth=0.8)
+        
+        for idx, row in merged_gdf.iterrows():
+            centroid = row.geometry.centroid
+            prov_name = row['prov_name']
+            label_text = prov_name
+            
+            if mode == 'sales' and 'AverageFatturato' in row and pd.notna(row['AverageFatturato']):
+                 label_text += f"\n{row['AverageFatturato']/1e6:.1f}M"
+            elif mode == 'demand' and 'DemandCount' in row and pd.notna(row['DemandCount']):
+                 label_text += f"\n({int(row['DemandCount'])})"
+            elif mode == 'supply' and 'CandidateCount' in row and pd.notna(row['CandidateCount']):
+                 label_text += f"\n[{int(row['CandidateCount'])}]"
+            
+            self.ax.text(centroid.x, centroid.y, label_text, fontsize=8, ha='center', va='center', color='black', weight='bold')
+        
+        self.ax.set_axis_off()
+        self.fig.tight_layout(pad=0)
+        self.canvas.draw()
+
+
+# --- CLASSE PRINCIPALE DELL'APPLICAZIONE ---
+class MainApp:
+    def __init__(self, root_window):
+        self.root = root_window
+        self.root.title("Gestione Aziende, Candidati IT & HR Map v8.5")
+        self.root.geometry("1450x950")
+        self.root.config(bg=BG_COLOR)
+        self.root.option_add("*tearOff", False)
+
+        self.APP_PATH = get_application_path()
+        self.DB_NAME = os.path.join(self.APP_PATH, "aziende.db")
+        self.LOG_FILE_NAME = os.path.join(self.APP_PATH, "gestione_app.log")
+
+        # Variabili di stato Tab 1
+        self.selected_db_id = None
+        self.sort_order = []
+        self.status_var = tk.StringVar(value="Inizializzazione...")
+        self.import_queue = queue.Queue()
+        self.import_in_progress = False
+        self.all_buttons_to_disable = []
+        self.macro_check_vars = {}
+        self.selected_microsettori = []
+        self.selected_sic1 = []
+        self.selected_sic2 = []
+        self.nearby_companies_data = []
+        self.selected_company_coords = None
+        self.comuni_df = None
+        self.sic1_cache = None
+        self.sic2_cache = None
+        
+        # Variabili di stato Tab 2 (Candidati IT)
+        self.df_candidati = pd.DataFrame()
+        self.df_candidati_filtrato = pd.DataFrame()
+        
+        # Variabili di stato Tab 3 (Map & HR Stress)
+        self.raw_data_df = None
+        self.summary_df = None
+        self.csv_filepath = None
+        self.indicatori_regionali = {}
+        self.df_offerte = None 
+        self.prov_code_map = {
+            'Verona': 'VR', 'Vicenza': 'VI', 'Belluno': 'BL', 'Treviso': 'TV', 'Venezia': 'VE',
+            'Padova': 'PD', 'Rovigo': 'RO', 'Udine': 'UD', 'Gorizia': 'GO', 'Pordenone': 'PN',
+            'Trieste': 'TS', 'Trento': 'TN', 'Bolzano': 'BZ'
+        }
+
+        self.CSV_COL_MAP = {
+            COL_NOME_AZIENDA: ['NOME', 'NOME AZIENDA'],
+            COL_PROVINCIA: ['PROVINCIA'],
+            COL_COMUNE: ['COMUNE', 'CITTA', 'CITTÀ'],
+            COL_SETTORE: ['SETTORE DI APPARTENENZA', 'SETTORE', 'SETTORE DI APPARTENENZA (PRESUNTO)'],
+            COL_FATTURATO: ['FATTURATO'],
+            COL_MACROSETTORE: ['MACROSETTORE ASSEGNATO', 'MACROSETTORE'],
+            COL_DECISION_MAKER: ['DECISION MAKER', 'CONTATTO'],
+            COL_CONTATTO_DECISION_MAKER: ['CONTATTO DECISION MAKER', 'MAIL'],
+            COL_LINK_CARRIERE: ['POSIZIONI APERTE', 'LINK LAVORA CON NOI'],
+            COL_SIC1: ['SIC1'],
+            COL_SIC2: ['SIC2']
+        }
+
+        self.columns_display_config = [
+            (COL_ID, 'ID', 30, tk.NO, tk.CENTER, COL_ID),
+            (COL_NOME_AZIENDA, 'Nome Azienda', 220, tk.YES, tk.W, COL_NOME_AZIENDA),
+            (COL_PROVINCIA, 'Prov.', 40, tk.NO, tk.CENTER, COL_PROVINCIA),
+            (COL_COMUNE, 'Comune', 130, tk.YES, tk.W, COL_COMUNE),
+            (COL_MACROSETTORE, 'Macrosettore', 220, tk.YES, tk.W, COL_MACROSETTORE),
+            (COL_SETTORE, 'Microsettore', 150, tk.YES, tk.W, COL_SETTORE),
+            (COL_SIC1, 'SIC1', 50, tk.NO, tk.CENTER, COL_SIC1),
+            (COL_SIC2, 'SIC2', 50, tk.NO, tk.CENTER, COL_SIC2),
+            (COL_FATTURATO, 'Fatturato', 100, tk.NO, tk.E, COL_FATTURATO),
+            (COL_TECH_STACK, 'Stack IT', 150, tk.YES, tk.W, COL_TECH_STACK),
+            (COL_RATING, 'Rating', 50, tk.NO, tk.CENTER, COL_RATING),
+            (COL_DISTANZA, 'Distanza (km)', 90, tk.NO, tk.E, COL_DISTANZA)
+        ]
+        self.columns_map_tree_to_db = {c[0]: c[5] for c in self.columns_display_config}
+        self.columns_map_tree_to_db[COL_FATTURATO] = COL_FATTURATO_NUMERICO
+        self.columns_map_tree_to_db[COL_MACROSETTORE] = f"""
+            CASE
+                WHEN {COL_MACROSETTORE} LIKE 'M%.%'
+                THEN CAST(SUBSTR({COL_MACROSETTORE}, 2, INSTR({COL_MACROSETTORE}, '.') - 2) AS INTEGER)
+                ELSE 999
+            END
+        """
+
+        self._setup_logging()
+        self._load_comuni_data()
+        self._load_sic_codes()
+        self._init_db()
+        self._update_coords_for_all_companies()
+        self._create_gui()
+        self._load_and_set_macrosettori_options()
+        self.applica_filtri()
+        self.status_var.set("Pronto.")
+        logging.info("Applicazione inizializzata e GUI creata.")
+
+    def _setup_logging(self):
+        for handler in logging.root.handlers[:]:
+            logging.root.removeHandler(handler)
+        logging.basicConfig(level=logging.INFO,
+                            format='%(asctime)s - %(levelname)s - %(module)s.%(funcName)s:%(lineno)d - %(message)s',
+                            datefmt='%Y-%m-%d %H:%M:%S',
+                            handlers=[logging.FileHandler(self.LOG_FILE_NAME, mode='w'),
+                                      logging.StreamHandler(sys.stdout)])
+        logging.info("Logger configurato.")
+
+    def _load_comuni_data(self):
+        try:
+            csv_path = os.path.join(self.APP_PATH, "gi_comuni.csv")
+            if not os.path.exists(csv_path):
+                logging.warning(f"File coordinate non trovato: {csv_path}. La geolocalizzazione sarà limitata.")
+                self.comuni_df = None
+                return
+            
+            self.comuni_df = pd.read_csv(csv_path, delimiter=';', dtype=str)
+            self.comuni_df.columns = [c.strip().lower() for c in self.comuni_df.columns]
+            
+            if 'sigla_prov' not in self.comuni_df.columns:
+                if 'sigla_provincia' in self.comuni_df.columns:
+                    self.comuni_df.rename(columns={'sigla_provincia': 'sigla_prov'}, inplace=True)
+                elif 'provincia' in self.comuni_df.columns:
+                     self.comuni_df.rename(columns={'provincia': 'sigla_prov'}, inplace=True)
+
+            self.comuni_df['denominazione_ita_lower'] = self.comuni_df['denominazione_ita'].astype(str).str.lower()
+            self.comuni_df.dropna(subset=['denominazione_ita_lower'], inplace=True) 
+
+            self.comuni_df['lat'] = pd.to_numeric(self.comuni_df['lat'].str.replace(',', '.'), errors='coerce')
+            self.comuni_df['lon'] = pd.to_numeric(self.comuni_df['lon'].str.replace(',', '.'), errors='coerce')
+            
+            logging.info("File dei comuni caricato.")
+        except Exception as e:
+            self.comuni_df = None
+            logging.error(f"Errore gi_comuni.csv: {e}", exc_info=True)
+
+    def _load_sic_codes(self):
+        sic_file_path = os.path.join(self.APP_PATH, SIC_CODES_CSV)
+        if not os.path.exists(sic_file_path):
+            logging.warning(f"File {SIC_CODES_CSV} non trovato. I filtri di ricerca SIC non saranno disponibili.")
+            self.sic1_cache = []
+            self.sic2_cache = []
+            return
+
+        try:
+            sic1_map = {}
+            sic2_list = []
+            with open(sic_file_path, mode='r', encoding='utf-8-sig') as infile:
+                sniffer = csv.Sniffer()
+                try:
+                    dialect = sniffer.sniff(infile.read(1024), delimiters=',;')
+                    infile.seek(0)
+                    reader = csv.reader(infile, dialect)
+                except csv.Error:
+                    infile.seek(0)
+                    reader = csv.reader(infile)
+
+                next(reader) 
+                for row in reader:
+                    if len(row) < 2: continue
+                    num_str = re.sub(r'[^0-9]', '', row[0])
+                    desc_str = row[1].replace('*', '').strip()
+                    if len(num_str) == 4:
+                        sic2_list.append(f"{num_str} - {desc_str}")
+                        if num_str.endswith("00"):
+                            sic1_code = num_str[:2]
+                            sic1_map[sic1_code] = f"{sic1_code} - {desc_str}"
+
+            self.sic1_cache = sorted(list(sic1_map.values()))
+            self.sic2_cache = sorted(sic2_list)
+        except Exception as e:
+            logging.error(f"Errore durante la lettura di {SIC_CODES_CSV}: {e}", exc_info=True)
+            self.sic1_cache = []
+            self.sic2_cache = []
+
+    def _init_db(self):
+        logging.info("Inizializzazione database...")
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                cursor = conn.cursor()
+                cursor.execute(f'''
+                CREATE TABLE IF NOT EXISTS {TABLE_AZIENDE} (
+                    {COL_ID} INTEGER PRIMARY KEY AUTOINCREMENT,
+                    {COL_NOME_AZIENDA} TEXT NOT NULL UNIQUE,
+                    {COL_COMUNE} TEXT, {COL_SETTORE} TEXT, {COL_MACROSETTORE} TEXT,
+                    {COL_FATTURATO} TEXT, {COL_DECISION_MAKER} TEXT, {COL_NOTE} TEXT,
+                    {COL_CONTATTO_DECISION_MAKER} TEXT, {COL_LINK_CARRIERE} TEXT,
+                    {COL_PROVINCIA} TEXT,
+                    {COL_FATTURATO_NUMERICO} REAL, {COL_LAT} REAL, {COL_LON} REAL,
+                    {COL_SIC1} TEXT, {COL_SIC2} TEXT,
+                    {COL_RATING} INTEGER DEFAULT 0,
+                    {COL_TECH_STACK} TEXT
+                )''')
+
+                cursor.execute(f'''
+                CREATE TABLE IF NOT EXISTS {TABLE_DIGITAL} (
+                    {COL_ID} INTEGER PRIMARY KEY AUTOINCREMENT,
+                    {COL_NOME_AZIENDA} TEXT NOT NULL UNIQUE,
+                    {COL_COMUNE} TEXT, {COL_SETTORE} TEXT, {COL_MACROSETTORE} TEXT,
+                    {COL_FATTURATO} TEXT, {COL_DECISION_MAKER} TEXT, {COL_NOTE} TEXT,
+                    {COL_CONTATTO_DECISION_MAKER} TEXT, {COL_LINK_CARRIERE} TEXT,
+                    {COL_PROVINCIA} TEXT, {COL_FATTURATO_NUMERICO} REAL, 
+                    {COL_LAT} REAL, {COL_LON} REAL, {COL_SIC1} TEXT, {COL_SIC2} TEXT,
+                    {COL_TECH_STACK} TEXT, {COL_RATING} INTEGER DEFAULT 0
+                )''')
+
+                colonne_da_verificare = [
+                    (COL_NOTE, "TEXT"), (COL_CONTATTO_DECISION_MAKER, "TEXT"),
+                    (COL_LINK_CARRIERE, "TEXT"), (COL_PROVINCIA, "TEXT"), 
+                    (COL_FATTURATO_NUMERICO, "REAL"), (COL_MACROSETTORE, "TEXT"), 
+                    (COL_LAT, "REAL"), (COL_LON, "REAL"), (COL_SIC1, "TEXT"), 
+                    (COL_SIC2, "TEXT"), (COL_RATING, "INTEGER DEFAULT 0"),
+                    (COL_TECH_STACK, "TEXT")
+                ]
+                cursor.execute(f"PRAGMA table_info({TABLE_AZIENDE})")
+                existing_cols = [col[1] for col in cursor.fetchall()]
+                for col_name, col_type in colonne_da_verificare:
+                    if col_name not in existing_cols:
+                        try: cursor.execute(f"ALTER TABLE {TABLE_AZIENDE} ADD COLUMN {col_name} {col_type}")
+                        except sqlite3.Error: pass
+                conn.commit()
+        except Exception as e:
+            logging.error(f"Errore critico init DB: {e}", exc_info=True)
+            self.status_var.set("Errore inizializzazione DB!")
+
+    def _update_coords_for_all_companies(self):
+        if self.comuni_df is None: return
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                cursor = conn.cursor()
+                cursor.execute(f"SELECT {COL_ID}, {COL_COMUNE} FROM {TABLE_AZIENDE} WHERE {COL_LAT} IS NULL OR {COL_LON} IS NULL OR {COL_PROVINCIA} IS NULL OR {COL_PROVINCIA} = ''")
+                companies_to_update = cursor.fetchall()
+
+                for company_id, comune in companies_to_update:
+                    if comune and comune != ".":
+                        coords = self.get_coords_from_address(comune)
+                        if coords:
+                            prov_code = self._get_provincia_from_comune(comune)
+                            cursor.execute(f"UPDATE {TABLE_AZIENDE} SET {COL_LAT}=?, {COL_LON}=?, {COL_PROVINCIA}=? WHERE {COL_ID}=?", 
+                                           (coords[0], coords[1], prov_code, company_id))
+                conn.commit()
+        except Exception as e:
+            logging.error(f"Errore durante l'aggiornamento delle coordinate: {e}", exc_info=True)
+
+    def _create_gui(self):
+        style = ttk.Style(self.root)
+        try:
+            themes = style.theme_names(); preferred = ['vista', 'xpnative', 'clam']
+            for t in preferred:
+                if t in themes: style.theme_use(t); break
+            else:
+                if themes: style.theme_use(themes[0])
+        except tk.TclError: pass
+
+        style.configure('.', font=FONT_BASE, background=BG_COLOR)
+        style.configure('Treeview', rowheight=25, fieldbackground=BG_COLOR)
+        style.configure('Treeview.Heading', font=FONT_BOLD)
+        style.configure('TButton', font=FONT_BASE, padding=5)
+        style.configure('TLabelframe', background=BG_COLOR, borderwidth=1, relief="groove")
+        style.configure('TLabelframe.Label', background=BG_COLOR, font=FONT_LABELFRAME, foreground=RANDSTAD_BLUE)
+
+        style.configure('Accent.TButton', foreground=BUTTON_TEXT_COLOR, background=RANDSTAD_BLUE, font=FONT_BOLD, padding=6)
+        style.map('Accent.TButton', background=[('active', '#0056b3'), ('disabled', '#cccccc')])
+
+        style.configure('Danger.TButton', foreground=BUTTON_TEXT_COLOR, background='#dc3545', font=FONT_BOLD, padding=6)
+        style.map('Danger.TButton', background=[('active', '#c82333'), ('disabled', '#cccccc')])
+        
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(0, weight=1)
+
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.grid(row=0, column=0, sticky='nsew', padx=5, pady=5)
+
+        # Tab 1: Aziende
+        self.tab1 = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab1, text="🏢 Tab 1: Aziende")
+        self._build_tab1(self.tab1)
+
+        # Tab 2: Candidati IT
+        self.tab2 = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab2, text="👨‍💻 Tab 2: Ricerca Candidati IT")
+        self._build_tab2(self.tab2)
+        
+        # Tab 3: Mappa HR Stress
+        self.tab3 = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab3, text="🗺️ Tab 3: Mappa HR Stress & Demand/Supply")
+        self._build_tab3(self.tab3)
+
+        # Tab 4: Database Digital
+        self.tab4 = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab4, text="🌐 Tab 4: Database Digital")
+        self._build_tab4(self.tab4)
+
+        self.status_bar = ttk.Label(self.root, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W, font=(FONT_BASE[0], FONT_BASE[1] - 1))
+        self.status_bar.grid(row=1, column=0, sticky='ew', padx=5, pady=(5, 5))
+
+        self._collect_disablable_buttons()
+        self.tree.bind('<<TreeviewSelect>>', lambda e: self.carica_dati_selezionati())
+
+    # ================== COSTRUTTORI TAB ==================
+
+    def _build_tab1(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(3, weight=1)
+        
+        self.view_control_frame = ttk.Frame(parent)
+        self.view_control_frame.grid(row=0, column=0, padx=10, pady=(10,0), sticky='w')
+        self.toggle_details_button = ttk.Button(self.view_control_frame, text="Nascondi Dettagli", command=self.toggle_details_panel)
+        self.toggle_details_button.pack(side=tk.LEFT, padx=(0,5))
+        self.toggle_filters_button = ttk.Button(self.view_control_frame, text="Nascondi Filtri", command=self.toggle_filters_panel)
+        self.toggle_filters_button.pack(side=tk.LEFT)
+
+        self.input_labelframe = ttk.Labelframe(parent, text=" Dettagli Azienda / Aggiungi Nuova ")
+        self.input_labelframe.grid(row=1, column=0, padx=10, pady=(5,5), sticky='ew')
+        self.input_labelframe.columnconfigure(1, weight=1)
+
+        self.entry_map = {}
+        fields_layout = [
+            ("Nome azienda:", COL_NOME_AZIENDA, None, 0, 0), ("Comune:", COL_COMUNE, None, 1, 0),
+            ("Provincia (2L):", COL_PROVINCIA, 10, 2, 0), ("Macrosettore:", COL_MACROSETTORE, None, 3, 0),
+            ("Microsettore:", COL_SETTORE, None, 4, 0), ("Fatturato (€):", COL_FATTURATO, 30, 5, 0),
+            ("Decision Maker:", COL_DECISION_MAKER, None, 6, 0), ("Contatto DM:", COL_CONTATTO_DECISION_MAKER, None, 7, 0),
+            ("Link Carriere:", COL_LINK_CARRIERE, None, 8, 0), ("SIC1:", COL_SIC1, 10, 9, 0), ("SIC2:", COL_SIC2, 10, 10, 0),
+            ("Stack IT (DB):", COL_TECH_STACK, None, 11, 0)
+        ]
+        for label_text, col_const, width, r_idx, c_idx in fields_layout:
+            ttk.Label(self.input_labelframe, text=label_text).grid(row=r_idx, column=c_idx, padx=5, pady=3, sticky='w')
+            if col_const == COL_MACROSETTORE:
+                widget = ttk.Combobox(self.input_labelframe, width=62, font=FONT_BASE, state='readonly')
+                widget.set("Non Specificato")
+            else:
+                widget = ttk.Entry(self.input_labelframe, width=width if width else 65, font=FONT_BASE)
+            widget.grid(row=r_idx, column=c_idx + 1, padx=5, pady=3, columnspan=3 if not width or width > 20 else 1, sticky='ew' if not width or width > 20 else 'w')
+            self.entry_map[col_const] = widget
+        
+        ttk.Label(self.input_labelframe, text="Rating:").grid(row=5, column=2, padx=(20,5), pady=3, sticky='w')
+        self.combo_rating = ttk.Combobox(self.input_labelframe, values=['Non Valutato', '1','2','3','4','5'], width=15, state='readonly', font=FONT_BASE)
+        self.combo_rating.grid(row=5, column=3, padx=5, pady=3, sticky='w'); self.combo_rating.set("Non Valutato")
+
+        current_row_for_notes = 12
+        note_ctrl_frame = ttk.Frame(self.input_labelframe)
+        note_ctrl_frame.grid(row=current_row_for_notes, column=0, padx=5, pady=3, sticky='nw')
+        ttk.Label(note_ctrl_frame, text="Note:").pack(side=tk.LEFT, anchor='n')
+        self.btn_timestamp = ttk.Button(note_ctrl_frame, text="⏰", command=self.inserisci_timestamp, width=2)
+        self.btn_timestamp.pack(side=tk.LEFT, anchor='n', padx=3)
+
+        self.text_note = ScrolledText(self.input_labelframe, width=60, height=4, wrap=tk.WORD, relief=tk.SOLID, borderwidth=1, font=FONT_BASE)
+        self.text_note.grid(row=current_row_for_notes, column=1, padx=5, pady=3, columnspan=3, sticky='ew')
+
+        self.action_buttons_frame = ttk.Frame(self.input_labelframe)
+        self.action_buttons_frame.grid(row=current_row_for_notes + 1, column=0, columnspan=4, pady=(10,5))
+        self.add_button = ttk.Button(self.action_buttons_frame, text="Aggiungi Azienda", command=self.aggiungi_azienda, style='Accent.TButton')
+        self.btn_load = ttk.Button(self.action_buttons_frame, text="Carica Selezionata", command=self.carica_dati_selezionati)
+        self.btn_update = ttk.Button(self.action_buttons_frame, text="Salva Modifiche", command=self.salva_modifiche)
+        self.btn_pulisci = ttk.Button(self.action_buttons_frame, text="Pulisci Form", command=self.pulisci_form)
+        self.add_button.grid(row=0,column=0,padx=5); self.btn_load.grid(row=0,column=1,padx=5); self.btn_update.grid(row=0,column=2,padx=5); self.btn_pulisci.grid(row=0,column=3,padx=5)
+
+        self.filter_action_labelframe = ttk.Labelframe(parent, text=" Filtri, Azioni, Aziende Vicine e Import/Export ")
+        self.filter_action_labelframe.grid(row=2, column=0, padx=10, pady=(0, 5), sticky='ew')
+
+        main_container = ttk.Frame(self.filter_action_labelframe)
+        main_container.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        filters_left_frame = ttk.Frame(main_container)
+        filters_left_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10), anchor='n')
+
+        self.filter_frame = ttk.Frame(filters_left_frame)
+        self.filter_frame.pack(side=tk.TOP, fill=tk.X, anchor='n')
+
+        filter_row_idx = 0
+        ttk.Label(self.filter_frame, text="Nome:").grid(row=filter_row_idx,column=0,sticky='w',padx=(0,2),pady=2); self.filter_nome_entry = ttk.Entry(self.filter_frame, width=20); self.filter_nome_entry.grid(row=filter_row_idx,column=1,sticky='w',padx=(0,5),pady=2)
+        ttk.Label(self.filter_frame, text="Prov/Reg:").grid(row=filter_row_idx,column=2,sticky='w',padx=(5,2),pady=2); self.filter_provincia_entry = ttk.Entry(self.filter_frame, width=12); self.filter_provincia_entry.grid(row=filter_row_idx,column=3,sticky='w',padx=(0,5),pady=2)
+        ttk.Label(self.filter_frame, text="Comune:").grid(row=filter_row_idx,column=4,sticky='w',padx=(5,2),pady=2); self.filter_comune_entry = ttk.Entry(self.filter_frame, width=20); self.filter_comune_entry.grid(row=filter_row_idx,column=5,sticky='w',padx=(0,5),pady=2)
+
+        filter_row_idx += 1
+        ttk.Label(self.filter_frame, text="MicroS:").grid(row=filter_row_idx,column=0,sticky='w',padx=(0,2),pady=2); self.btn_select_micro = ttk.Button(self.filter_frame, text="Seleziona...", command=self.seleziona_microsettori); self.btn_select_micro.grid(row=filter_row_idx,column=1,sticky='w',padx=(0,5),pady=2)
+        ttk.Label(self.filter_frame, text="SIC1:").grid(row=filter_row_idx, column=2, sticky='w', padx=(5, 2), pady=2); self.btn_select_sic1 = ttk.Button(self.filter_frame, text="Seleziona...", command=lambda: self.seleziona_sic('sic1')); self.btn_select_sic1.grid(row=filter_row_idx, column=3, sticky='w', padx=(0, 5), pady=2)
+        ttk.Label(self.filter_frame, text="SIC2:").grid(row=filter_row_idx, column=4, sticky='w', padx=(5, 2), pady=2); self.btn_select_sic2 = ttk.Button(self.filter_frame, text="Seleziona...", command=lambda: self.seleziona_sic('sic2')); self.btn_select_sic2.grid(row=filter_row_idx, column=5, sticky='w', padx=(0, 5), pady=2)
+
+        fatt_frame = ttk.Frame(self.filter_frame)
+        fatt_frame.grid(row=filter_row_idx+1, column=0, columnspan=6, sticky='w')
+        ttk.Label(fatt_frame, text="Fatt.(€) Da:").grid(row=0,column=0,sticky='w',padx=(5,2),pady=2); self.filter_fatturato_min_entry = ttk.Entry(fatt_frame, width=10); self.filter_fatturato_min_entry.grid(row=0,column=1,sticky='w',padx=(0,5),pady=2)
+        ttk.Label(fatt_frame, text="A:").grid(row=0,column=2,sticky='w',padx=(5,2),pady=2); self.filter_fatturato_max_entry = ttk.Entry(fatt_frame, width=10); self.filter_fatturato_max_entry.grid(row=0,column=3,sticky='w',padx=(0,5),pady=2)
+
+        geo_filter_frame = ttk.Labelframe(self.filter_frame, text=" Ricerca Geografica ")
+        geo_filter_frame.grid(row=filter_row_idx+2, column=0, columnspan=6, sticky='ew', pady=(10, 0), padx=5)
+        ttk.Label(geo_filter_frame, text="Partenza da:").grid(row=0,column=0,sticky='w',padx=(5,2),pady=5)
+        self.filter_partenza_entry = ttk.Entry(geo_filter_frame, width=25)
+        self.filter_partenza_entry.grid(row=0,column=1,sticky='w',padx=(0,10),pady=5)
+        ttk.Label(geo_filter_frame, text="Raggio:").grid(row=0,column=2,sticky='w',padx=(10,2),pady=5)
+        self.filter_raggio_combobox = ttk.Combobox(geo_filter_frame, values=['', '15 km', '30 km', '45 km', '60 km'], width=10, state='readonly')
+        self.filter_raggio_combobox.grid(row=0,column=3,sticky='w',padx=(0,5),pady=5)
+
+        action_filter_frame = ttk.Frame(self.filter_frame)
+        action_filter_frame.grid(row=filter_row_idx+3, column=0, columnspan=6, sticky='ew', pady=(10,2))
+        self.btn_apply_filters = ttk.Button(action_filter_frame,text="Applica Filtri",command=self.applica_filtri)
+        self.btn_apply_filters.pack(side=tk.LEFT,padx=5)
+        self.btn_show_all = ttk.Button(action_filter_frame,text="Mostra Tutto / Resetta",command=self.mostra_tutto)
+        self.btn_show_all.pack(side=tk.LEFT,padx=5)
+
+        macro_frame = ttk.Labelframe(filters_left_frame, text="Macrosettori")
+        macro_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True, pady=(10, 0), anchor='n')
+        num_cols = 2
+        items_per_col = (len(MACROSETTORI_LIST) + num_cols - 1) // num_cols
+        for i, macrosettore in enumerate(MACROSETTORI_LIST):
+            var = tk.BooleanVar()
+            chk = ttk.Checkbutton(macro_frame, text=macrosettore, variable=var, command=self.applica_filtri)
+            chk.grid(row=i % items_per_col, column=i // items_per_col, sticky='w', padx=5, pady=1)
+            self.macro_check_vars[macrosettore] = var
+
+        right_actions_frame = ttk.Frame(main_container)
+        right_actions_frame.pack(side=tk.LEFT, fill=tk.Y, padx=10, anchor='n')
+
+        self.io_frame = ttk.Labelframe(right_actions_frame, text="Import/Export")
+        self.io_frame.pack(fill=tk.X, pady=(0, 10))
+        self.button_import = ttk.Button(self.io_frame, text="Importa CSV", command=self.importa_csv)
+        self.button_import.grid(row=0, column=0, padx=(0,2), pady=2, sticky='ew')
+        ttk.Label(self.io_frame, text="Delim:").grid(row=0, column=1, padx=(2,0), pady=2, sticky='w')
+        self.entry_csv_delimiter = ttk.Entry(self.io_frame, width=3); self.entry_csv_delimiter.insert(0, ","); self.entry_csv_delimiter.grid(row=0, column=2, padx=(0,5), pady=2, sticky='w')
+        self.button_export = ttk.Button(self.io_frame, text="Esporta Filtrati", command=self.esporta_csv)
+        self.button_export.grid(row=1, column=0, columnspan=3, padx=(0,2), pady=(5,2), sticky='ew')
+
+        self.nearby_frame = ttk.Labelframe(right_actions_frame, text="Aziende Vicine")
+        self.nearby_frame.pack(fill=tk.BOTH, expand=True, pady=(10,0))
+        self.nearby_frame.columnconfigure(0, weight=1)
+        self.nearby_frame.rowconfigure(3, weight=1)
+
+        nearby_controls_frame = ttk.Frame(self.nearby_frame)
+        nearby_controls_frame.grid(row=0, column=0, sticky='ew', padx=2, pady=2)
+        ttk.Label(nearby_controls_frame, text="Raggio:").pack(side=tk.LEFT, padx=(0,5))
+        self.nearby_radius_combo = ttk.Combobox(nearby_controls_frame, values=['10 km', '20 km', '30 km', '40 km'], width=8, state='readonly')
+        self.nearby_radius_combo.pack(side=tk.LEFT, padx=5)
+        self.nearby_radius_combo.set('20 km')
+        self.btn_find_nearby = ttk.Button(nearby_controls_frame, text="Cerca", command=self.cerca_aziende_vicine)
+        self.btn_find_nearby.pack(side=tk.LEFT, padx=5)
+
+        nearby_filters_frame = ttk.Frame(self.nearby_frame)
+        nearby_filters_frame.grid(row=1, column=0, sticky='ew', padx=2, pady=2)
+        ttk.Label(nearby_filters_frame, text="Nome/Comune:").grid(row=0, column=0, sticky='w')
+        self.nearby_search_entry = ttk.Entry(nearby_filters_frame, width=18)
+        self.nearby_search_entry.grid(row=0, column=1, padx=(2,5), sticky='w')
+        ttk.Label(nearby_filters_frame, text="Settore:").grid(row=0, column=2, sticky='w')
+        self.nearby_sector_entry = ttk.Entry(nearby_filters_frame, width=18)
+        self.nearby_sector_entry.grid(row=0, column=3, padx=2, sticky='w')
+
+        nearby_fatt_frame = ttk.Frame(self.nearby_frame)
+        nearby_fatt_frame.grid(row=2, column=0, sticky='ew', padx=2, pady=2)
+        ttk.Label(nearby_fatt_frame, text="Fatt. Min:").grid(row=0, column=0, sticky='w')
+        self.nearby_fatt_min_entry = ttk.Entry(nearby_fatt_frame, width=10)
+        self.nearby_fatt_min_entry.grid(row=0, column=1, padx=(2,5), sticky='w')
+        ttk.Label(nearby_fatt_frame, text="Fatt. Max:").grid(row=0, column=2, sticky='w')
+        self.nearby_fatt_max_entry = ttk.Entry(nearby_fatt_frame, width=10)
+        self.nearby_fatt_max_entry.grid(row=0, column=3, padx=2, sticky='w')
+
+        self.nearby_search_entry.bind('<KeyRelease>', self._filter_nearby_companies)
+        self.nearby_sector_entry.bind('<KeyRelease>', self._filter_nearby_companies)
+        self.nearby_fatt_min_entry.bind('<KeyRelease>', self._filter_nearby_companies)
+        self.nearby_fatt_max_entry.bind('<KeyRelease>', self._filter_nearby_companies)
+
+        tree_nearby_container = ttk.Frame(self.nearby_frame)
+        tree_nearby_container.grid(row=3, column=0, sticky='nsew', padx=2, pady=2)
+        tree_nearby_container.rowconfigure(0, weight=1)
+        tree_nearby_container.columnconfigure(0, weight=1)
+        self.tree_nearby = ttk.Treeview(tree_nearby_container, columns=('nome', 'comune', 'fatturato', 'distanza'), show='headings', height=5)
+        self.tree_nearby.heading('nome', text='Nome Azienda')
+        self.tree_nearby.heading('comune', text='Comune')
+        self.tree_nearby.heading('fatturato', text='Fatturato')
+        self.tree_nearby.heading('distanza', text='Distanza (km)')
+        self.tree_nearby.column('nome', width=200, anchor=tk.W)
+        self.tree_nearby.column('comune', width=120, anchor=tk.W)
+        self.tree_nearby.column('fatturato', width=100, anchor=tk.E)
+        self.tree_nearby.column('distanza', width=80, anchor=tk.E)
+        vsb_nearby = ttk.Scrollbar(tree_nearby_container, orient="vertical", command=self.tree_nearby.yview)
+        hsb_nearby = ttk.Scrollbar(tree_nearby_container, orient="horizontal", command=self.tree_nearby.xview)
+        self.tree_nearby.configure(yscrollcommand=vsb_nearby.set, xscrollcommand=hsb_nearby.set)
+        self.tree_nearby.grid(row=0, column=0, sticky='nsew')
+        vsb_nearby.grid(row=0, column=1, sticky='ns')
+        hsb_nearby.grid(row=1, column=0, sticky='ew')
+
+        self.table_actions_frame = ttk.Labelframe(right_actions_frame, text="Azioni Tabella")
+        self.table_actions_frame.pack(fill=tk.X, pady=(10,0))
+        self.btn_select_all = ttk.Button(self.table_actions_frame,text="Sel. Tutto",command=self.seleziona_tutto); self.btn_select_all.grid(row=0,column=0,padx=2,pady=2)
+        self.btn_del_sel = ttk.Button(self.table_actions_frame,text="Elimina Sel.",command=self.elimina_selezionati); self.btn_del_sel.grid(row=0,column=1,padx=2,pady=2)
+        self.btn_del_all_visible = ttk.Button(self.table_actions_frame,text="Elimina Visibili",command=self.elimina_visibili, style='Danger.TButton'); self.btn_del_all_visible.grid(row=0,column=2,padx=2,pady=2)
+
+        self.tree_labelframe = ttk.Labelframe(parent, text=" Elenco Aziende ")
+        self.tree_labelframe.grid(row=3, column=0, padx=10, pady=(5,5), sticky='nsew')
+        tree_cols = [c[0] for c in self.columns_display_config]
+        self.tree = ttk.Treeview(self.tree_labelframe, columns=tree_cols, show='headings', selectmode='extended')
+        for tree_id,head,width,stretch,anchor,_ in self.columns_display_config:
+            self.tree.heading(tree_id,text=head,command=lambda c=tree_id:self.ordina_colonna(c)); self.tree.column(tree_id,width=width,stretch=stretch,anchor=anchor,minwidth=max(30,width//2))
+        vsb = ttk.Scrollbar(self.tree_labelframe,orient="vertical",command=self.tree.yview); hsb = ttk.Scrollbar(self.tree_labelframe,orient="horizontal",command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set,xscrollcommand=hsb.set); self.tree.grid(row=0,column=0,sticky='nsew'); vsb.grid(row=0,column=1,sticky='ns'); hsb.grid(row=1,column=0,sticky='ew')
+        self.tree_labelframe.grid_rowconfigure(0,weight=1); self.tree_labelframe.grid_columnconfigure(0,weight=1)
+
+    def _build_tab2(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(1, weight=1)
+
+        self.cand_controls_frame = ttk.Labelframe(parent, text=" Filtri & Importazione Candidati IT ")
+        self.cand_controls_frame.grid(row=0, column=0, padx=10, pady=(10, 5), sticky='ew')
+        
+        filters_inner = ttk.Frame(self.cand_controls_frame)
+        filters_inner.pack(fill=tk.X, padx=5, pady=5)
+
+        ttk.Label(filters_inner, text="Categoria:").grid(row=0, column=0, sticky='w', padx=2, pady=2)
+        self.filter_cand_cat = ttk.Combobox(filters_inner, values=["", "Software Development", "Sales IT", "Infrastruttura", "Data Intelligence", "Industrial & Embedded", "Altro"], state='readonly', width=20)
+        self.filter_cand_cat.grid(row=0, column=1, sticky='w', padx=5, pady=2)
+
+        ttk.Label(filters_inner, text="Nome:").grid(row=0, column=2, sticky='w', padx=2, pady=2)
+        self.filter_cand_nome = ttk.Entry(filters_inner, width=15)
+        self.filter_cand_nome.grid(row=0, column=3, sticky='w', padx=5, pady=2)
+
+        ttk.Label(filters_inner, text="Località:").grid(row=0, column=4, sticky='w', padx=2, pady=2)
+        self.filter_cand_loc = ttk.Entry(filters_inner, width=15)
+        self.filter_cand_loc.grid(row=0, column=5, sticky='w', padx=5, pady=2)
+
+        ttk.Label(filters_inner, text="Stack:").grid(row=0, column=6, sticky='w', padx=2, pady=2)
+        self.filter_cand_stack = ttk.Entry(filters_inner, width=20)
+        self.filter_cand_stack.grid(row=0, column=7, sticky='w', padx=5, pady=2)
+
+        ttk.Label(filters_inner, text="Azienda:").grid(row=1, column=0, sticky='w', padx=2, pady=2)
+        self.filter_cand_azienda = ttk.Entry(filters_inner, width=22)
+        self.filter_cand_azienda.grid(row=1, column=1, sticky='w', padx=5, pady=2)
+
+        ttk.Label(filters_inner, text="Seniority:").grid(row=1, column=2, sticky='w', padx=2, pady=2)
+        self.filter_cand_sen = ttk.Entry(filters_inner, width=15)
+        self.filter_cand_sen.grid(row=1, column=3, sticky='w', padx=5, pady=2)
+        
+        ttk.Label(filters_inner, text="Raggio:").grid(row=1, column=4, sticky='w', padx=2, pady=2)
+        self.filter_cand_raggio = ttk.Combobox(filters_inner, values=['', '15 km', '30 km', '45 km', '60 km'], state='readonly', width=12)
+        self.filter_cand_raggio.grid(row=1, column=5, sticky='w', padx=5, pady=2)
+        
+        actions_inner = ttk.Frame(self.cand_controls_frame)
+        actions_inner.pack(fill=tk.X, padx=5, pady=5)
+        
+        import_frame = ttk.Frame(actions_inner)
+        import_frame.pack(side=tk.LEFT, fill=tk.Y, padx=5)
+        
+        ttk.Label(import_frame, text="Scegli Categoria Import:").pack(side=tk.TOP, anchor='w')
+        self.import_category_combo = ttk.Combobox(import_frame, values=[
+            "Auto-detect da nome file", 
+            "Usa colonna 'Categoria' nel CSV", 
+            "Software Development", 
+            "Sales IT", 
+            "Infrastruttura", 
+            "Data Intelligence", 
+            "Industrial & Embedded", 
+            "Altro"
+        ], state='readonly', width=25)
+        self.import_category_combo.set("Auto-detect da nome file")
+        self.import_category_combo.pack(side=tk.TOP, pady=2)
+        
+        self.btn_cand_import = ttk.Button(import_frame, text="📥 Importa CSV Candidati", command=self.importa_csv_candidati, style='Accent.TButton')
+        self.btn_cand_import.pack(side=tk.TOP, pady=2)
+        
+        right_btns_frame = ttk.Frame(actions_inner)
+        right_btns_frame.pack(side=tk.LEFT, fill=tk.Y, padx=20)
+
+        self.btn_cand_filter = ttk.Button(right_btns_frame, text="🔍 Applica Filtri", command=self.applica_filtri_candidati)
+        self.btn_cand_filter.grid(row=0, column=0, padx=5, pady=2)
+
+        self.btn_cand_reset = ttk.Button(right_btns_frame, text="❌ Resetta Filtri", command=self.reset_filtri_candidati)
+        self.btn_cand_reset.grid(row=0, column=1, padx=5, pady=2)
+
+        self.btn_cand_radar = ttk.Button(right_btns_frame, text="🎯 Calcola Target Proattivi", command=self.calcola_target_candidati, style='Accent.TButton')
+        self.btn_cand_radar.grid(row=0, column=2, padx=5, pady=2)
+
+        self.btn_cand_plot = ttk.Button(right_btns_frame, text="📊 Genera Grafici", command=self.genera_grafici)
+        self.btn_cand_plot.grid(row=1, column=0, columnspan=2, padx=5, pady=5, sticky='ew')
+
+        self.btn_cand_reverse = ttk.Button(right_btns_frame, text="↩️ Cerca Aziende da Stack", command=self.apri_finestra_ricerca_inversa)
+        self.btn_cand_reverse.grid(row=1, column=2, padx=5, pady=5, sticky='ew')
+
+        self.btn_match_webchase = ttk.Button(right_btns_frame, text="🔍 Match su Web Chase (Tab 4)", command=self.match_candidato_su_webchase, style='Accent.TButton')
+        self.btn_match_webchase.grid(row=2, column=0, columnspan=3, padx=5, pady=5, sticky='ew')
+
+        self.tree_cand_frame = ttk.Labelframe(parent, text=" Elenco Candidati IT (Doppio clic su un candidato per esportare le Aziende Target) ")
+        self.tree_cand_frame.grid(row=1, column=0, padx=10, pady=(5, 10), sticky='nsew')
+        self.tree_cand_frame.columnconfigure(0, weight=1)
+        self.tree_cand_frame.rowconfigure(0, weight=1)
+
+        cols = ('Categoria', 'Nome', 'Job Title', 'Stack', 'Seniority', 'Località', 'Azienda', 'N. Target (45km)')
+        self.tree_cand = ttk.Treeview(self.tree_cand_frame, columns=cols, show='headings', selectmode='extended')
+        
+        widths = [150, 150, 200, 250, 80, 120, 150, 120]
+        for col, w in zip(cols, widths):
+            self.tree_cand.heading(col, text=col)
+            self.tree_cand.column(col, width=w, anchor=tk.W if col != 'N. Target (45km)' else tk.CENTER)
+
+        vsb_cand = ttk.Scrollbar(self.tree_cand_frame, orient="vertical", command=self.tree_cand.yview)
+        hsb_cand = ttk.Scrollbar(self.tree_cand_frame, orient="horizontal", command=self.tree_cand.xview)
+        self.tree_cand.configure(yscrollcommand=vsb_cand.set, xscrollcommand=hsb_cand.set)
+        self.tree_cand.grid(row=0, column=0, sticky='nsew')
+        vsb_cand.grid(row=0, column=1, sticky='ns')
+        hsb_cand.grid(row=1, column=0, sticky='ew')
+        
+        self.tree_cand.bind('<Double-1>', self.mostra_target_candidato)
+
+    def _build_tab3(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.columnconfigure(1, weight=2)
+        parent.rowconfigure(0, weight=1)
+        
+        left_frame = ttk.Frame(parent)
+        left_frame.grid(row=0, column=0, padx=10, pady=10, sticky="nsew")
+        right_frame = ttk.Labelframe(parent, text="Mappa Interattiva (Clicca su una provincia per i dettagli)", padding=10)
+        right_frame.grid(row=0, column=1, padx=(0, 10), pady=10, sticky="nsew")
+        
+        load_btn_frame = ttk.Labelframe(left_frame, text="Carica Dati (CSV)", padding=10)
+        load_btn_frame.pack(pady=5, padx=5, fill="x")
+        self.btn_carica_master = ttk.Button(load_btn_frame, text="Carica Masterdata (Stress)", command=self.carica_masterdata_csv, style='Accent.TButton')
+        self.btn_carica_master.pack(side="left", padx=5, fill='x', expand=True)
+        
+        edit_btn_frame = ttk.Labelframe(left_frame, text="Modifica Dati Stress", padding=10)
+        edit_btn_frame.pack(pady=5, padx=5, fill="x")
+        self.btn_aggiungi_stress = ttk.Button(edit_btn_frame, text="Aggiungi Segnalazione", command=self.apri_dialog_aggiungi, state="disabled")
+        self.btn_aggiungi_stress.pack(side="left", padx=5)
+        self.btn_salva_stress = ttk.Button(edit_btn_frame, text="Salva CSV", command=self.salva_modifiche_csv, state="disabled")
+        self.btn_salva_stress.pack(side="left", padx=5)
+        
+        map_options_frame = ttk.Labelframe(left_frame, text="Visualizzazioni Mappa", padding=10)
+        map_options_frame.pack(pady=5, padx=5, fill="x")
+        btn_container = ttk.Frame(map_options_frame)
+        btn_container.pack(fill='x', expand=True)
+        btn_container.columnconfigure(0, weight=1); btn_container.columnconfigure(1, weight=1)
+        
+        self.btn_view_stress = ttk.Button(btn_container, text="🔴 Livello Stress HR", command=self.visualizza_mappa_stress)
+        self.btn_view_stress.grid(row=0, column=0, padx=2, pady=2, sticky='ew')
+        self.btn_view_macro = ttk.Button(btn_container, text="🏭 Macrosettori (Aziende)", command=self.visualizza_mappa_macrosettori)
+        self.btn_view_macro.grid(row=0, column=1, padx=2, pady=2, sticky='ew')
+        self.btn_view_sales = ttk.Button(btn_container, text="💶 Fatturato Medio (Aziende)", command=self.visualizza_mappa_fatturato)
+        self.btn_view_sales.grid(row=1, column=0, padx=2, pady=2, sticky='ew')
+        self.btn_view_supply = ttk.Button(btn_container, text="🧑‍💻 Densità Candidati (Tab 2)", command=self.visualizza_mappa_densita_candidati)
+        self.btn_view_supply.grid(row=1, column=1, padx=2, pady=2, sticky='ew')
+        self.btn_view_demand = ttk.Button(btn_container, text="📄 Profili Richiesti (Demand)", command=self.visualizza_mappa_profili_richiesti)
+        self.btn_view_demand.grid(row=2, column=0, columnspan=2, padx=2, pady=2, sticky='ew')
+
+        self.status_label_map = ttk.Label(left_frame, text="Pronto. Scegli una vista.", wraplength=350)
+        self.status_label_map.pack(pady=10, padx=5)
+        
+        indicatori_container = ttk.Frame(left_frame)
+        indicatori_container.pack(pady=10, padx=5, fill='x')
+        frame_indicatori_title = ttk.Frame(indicatori_container)
+        frame_indicatori_title.pack(fill='x')
+        ttk.Label(frame_indicatori_title, text="Indicatori Stress Regionali", font=FONT_LABELFRAME, foreground=RANDSTAD_BLUE).pack(side='left', anchor='w', padx=5)
+        
+        frame_indicatori = ttk.Frame(indicatori_container, borderwidth=1, relief="groove")
+        frame_indicatori.pack(fill="both", expand=True, pady=5)
+        frame_indicatori.columnconfigure(0, weight=1); frame_indicatori.columnconfigure(1, weight=1); frame_indicatori.columnconfigure(2, weight=1)
+        regioni = ["Veneto", "Friuli Venezia-Giulia", "Trentino Alto Adige"]
+        for i, regione in enumerate(regioni):
+            gauge = SpeedometerGauge(frame_indicatori, title=regione)
+            gauge.grid(row=0, column=i, padx=5, pady=5, sticky="nsew")
+            self.indicatori_regionali[regione] = gauge
+            
+        self.mappa_canvas = TrivenetoMapCanvas(right_frame, app_controller=self)
+        self.mappa_canvas.pack(expand=True, fill="both")
+
+    def _build_tab4(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(3, weight=1)
+
+        # AZIONE 2: Riscrivi Layout Tab 4 con filtri a scomparsa e bottoni nuovi
+        self.view_control_frame_t4 = ttk.Frame(parent)
+        self.view_control_frame_t4.grid(row=0, column=0, padx=10, pady=(10,0), sticky='w')
+        self.toggle_filters_button_t4 = ttk.Button(self.view_control_frame_t4, text="Nascondi Filtri", command=self.toggle_filters_panel_t4)
+        self.toggle_filters_button_t4.pack(side=tk.LEFT)
+
+        # Filtri e Azioni in una struttura simile a Tab 1
+        self.filter_action_labelframe_t4 = ttk.Labelframe(parent, text=" Filtri ed Elaborazione Digital ")
+        self.filter_action_labelframe_t4.grid(row=1, column=0, padx=10, pady=(5, 5), sticky='ew')
+        main_container_t4 = ttk.Frame(self.filter_action_labelframe_t4)
+        main_container_t4.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        # Sinistra: Filtri di Testo
+        filters_left_frame_t4 = ttk.Frame(main_container_t4)
+        filters_left_frame_t4.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10), anchor='n')
+
+        self.filter_frame_t4 = ttk.Frame(filters_left_frame_t4)
+        self.filter_frame_t4.pack(side=tk.TOP, fill=tk.X, anchor='n')
+
+        # I filtri specifici per T4 (semplificati per spazio)
+        ttk.Label(self.filter_frame_t4, text="Azienda:").grid(row=0, column=0, sticky='w', padx=2, pady=2)
+        self.filter_nome_t4 = ttk.Entry(self.filter_frame_t4, width=20)
+        self.filter_nome_t4.grid(row=0, column=1, sticky='w', padx=5, pady=2)
+
+        ttk.Label(self.filter_frame_t4, text="Comune:").grid(row=0, column=2, sticky='w', padx=2, pady=2)
+        self.filter_comune_t4 = ttk.Entry(self.filter_frame_t4, width=20)
+        self.filter_comune_t4.grid(row=0, column=3, sticky='w', padx=5, pady=2)
+
+        ttk.Label(self.filter_frame_t4, text="Stack:").grid(row=0, column=4, sticky='w', padx=2, pady=2)
+        self.filter_stack_t4 = ttk.Entry(self.filter_frame_t4, width=20)
+        self.filter_stack_t4.grid(row=0, column=5, sticky='w', padx=5, pady=2)
+
+        ttk.Label(self.filter_frame_t4, text="Prov(2L):").grid(row=1, column=0, sticky='w', padx=2, pady=2)
+        self.filter_prov_t4 = ttk.Entry(self.filter_frame_t4, width=10)
+        self.filter_prov_t4.grid(row=1, column=1, sticky='w', padx=5, pady=2)
+
+        action_filter_frame_t4 = ttk.Frame(self.filter_frame_t4)
+        action_filter_frame_t4.grid(row=2, column=0, columnspan=6, sticky='ew', pady=(10,2))
+        self.btn_apply_filters_t4 = ttk.Button(action_filter_frame_t4, text="Applica Filtri", command=self.carica_dati_digital)
+        self.btn_apply_filters_t4.pack(side=tk.LEFT, padx=5)
+        self.btn_show_all_t4 = ttk.Button(action_filter_frame_t4, text="Mostra Tutto", command=self.mostra_tutto_t4)
+        self.btn_show_all_t4.pack(side=tk.LEFT, padx=5)
+
+        # Centro-Destra: Macrosectors o altri controlli se necessari (omessi i Macrosettori per semplificare T4 come da richiesta di snellimento)
+        # Destra: Bottoni Azione
+        right_actions_frame_t4 = ttk.Frame(main_container_t4)
+        right_actions_frame_t4.pack(side=tk.LEFT, fill=tk.Y, padx=10, anchor='n')
+
+        # I 3 Bottoni Nuovi
+        self.btn_importa_webchase = ttk.Button(right_actions_frame_t4, text="📥 Importa Web Chase (CSV)", command=self.importa_webchase_digital)
+        self.btn_importa_webchase.pack(fill=tk.X, padx=5, pady=2)
+
+        self.btn_match_candidati = ttk.Button(right_actions_frame_t4, text="🎯 Trova Candidati Ideali", command=self.trova_candidati_per_posizione, style='Accent.TButton')
+        self.btn_match_candidati.pack(fill=tk.X, padx=5, pady=2)
+
+        self.btn_radar_globale = ttk.Button(right_actions_frame_t4, text="🔍 Radar Match Globale", command=self.rileva_match_globale_t4, style='Accent.TButton')
+        self.btn_radar_globale.pack(fill=tk.X, padx=5, pady=2)
+
+        self.btn_promuovi_crm = ttk.Button(right_actions_frame_t4, text="🚀 Promuovi a CRM", command=self.promuovi_a_crm_principale)
+        self.btn_promuovi_crm.pack(fill=tk.X, padx=5, pady=2)
+
+        self.btn_sync_tutto_crm = ttk.Button(right_actions_frame_t4, text="🔄 Sincronizza TUTTO col CRM", command=self.sincronizza_tutto_digital_crm)
+        self.btn_sync_tutto_crm.pack(fill=tk.X, padx=5, pady=2)
+
+        self.btn_ricarica_digital = ttk.Button(right_actions_frame_t4, text="🔄 Ricarica Tabella", command=self.carica_dati_digital)
+        self.btn_ricarica_digital.pack(fill=tk.X, padx=5, pady=2)
+
+        # Treeview
+        self.tree_digital_frame = ttk.Labelframe(parent, text=" Elenco Aziende Digital ")
+        self.tree_digital_frame.grid(row=3, column=0, padx=10, pady=(5,5), sticky='nsew')
+        self.tree_digital_frame.columnconfigure(0, weight=1)
+        self.tree_digital_frame.rowconfigure(0, weight=1)
+
+        tree_cols = [c[0] for c in self.columns_display_config] + ['Match_Proattivo']
+        self.tree_digital = ttk.Treeview(self.tree_digital_frame, columns=tree_cols, show='headings', selectmode='extended')
+        
+        for tree_id, head, width, stretch, anchor, _ in self.columns_display_config:
+            self.tree_digital.heading(tree_id, text=head)
+            self.tree_digital.column(tree_id, width=width, stretch=stretch, anchor=anchor, minwidth=max(30, width//2))
+            
+        self.tree_digital.heading('Match_Proattivo', text="Candidati > 60pt")
+        self.tree_digital.column('Match_Proattivo', width=150, anchor=tk.CENTER)
+            
+        vsb = ttk.Scrollbar(self.tree_digital_frame, orient="vertical", command=self.tree_digital.yview)
+        hsb = ttk.Scrollbar(self.tree_digital_frame, orient="horizontal", command=self.tree_digital.xview)
+        self.tree_digital.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.tree_digital.grid(row=0, column=0, sticky='nsew')
+        vsb.grid(row=0, column=1, sticky='ns')
+        hsb.grid(row=1, column=0, sticky='ew')
+
+        self.tree_digital.bind('<Double-1>', self.trova_candidati_per_posizione)
+
+    def toggle_filters_panel_t4(self):
+        if self.filter_action_labelframe_t4.winfo_ismapped():
+            self.filter_action_labelframe_t4.grid_remove()
+            self.toggle_filters_button_t4.config(text="Mostra Filtri")
+        else:
+            self.filter_action_labelframe_t4.grid()
+            self.toggle_filters_button_t4.config(text="Nascondi Filtri")
+
+    def mostra_tutto_t4(self):
+        self.filter_nome_t4.delete(0, tk.END)
+        self.filter_comune_t4.delete(0, tk.END)
+        self.filter_stack_t4.delete(0, tk.END)
+        self.filter_prov_t4.delete(0, tk.END)
+        self.carica_dati_digital()
+
+    # ==========================================
+    # LOGICA SMART GEOCODING E NORMALIZZAZIONE
+    # ==========================================
+    def get_coords_from_address(self, address_str):
+        if self.comuni_df is None or not isinstance(address_str, str) or not address_str.strip() or address_str == '.': return None
+        original_address = address_str.strip().lower()
+        cleaned_address = original_address
+        cleaned_address = re.sub(r'\s*\(.*\)\s*', ' ', cleaned_address)
+        cleaned_address = re.sub(r'\s*-\s*italia', '', cleaned_address)
+        
+        sigla_match = re.search(r'\s([a-z]{2})$', cleaned_address) 
+        sigla_prov_val = sigla_match.group(1).upper() if sigla_match else None
+        
+        if sigla_prov_val: cleaned_address = cleaned_address.replace(sigla_match.group(0), '').strip()
+        
+        match = self.comuni_df[self.comuni_df['denominazione_ita_lower'] == cleaned_address]
+        if not match.empty:
+            row = match.iloc[0]
+            if pd.notna(row['lat']) and pd.notna(row['lon']): return (row['lat'], row['lon'])
+
+        if original_address.upper() in PROVINCE_SIGLE_MAP:
+             nome_provincia = PROVINCE_SIGLE_MAP[original_address.upper()].lower()
+             match = self.comuni_df[self.comuni_df['denominazione_ita_lower'] == nome_provincia]
+             if not match.empty:
+                 row = match.iloc[0]
+                 if pd.notna(row['lat']) and pd.notna(row['lon']): return (row['lat'], row['lon'])
+
+        if sigla_prov_val:
+             nome_provincia = PROVINCE_SIGLE_MAP.get(sigla_prov_val, '').lower()
+             if nome_provincia:
+                 match = self.comuni_df[self.comuni_df['denominazione_ita_lower'] == nome_provincia]
+                 if not match.empty:
+                      row = match.iloc[0]
+                      if pd.notna(row['lat']) and pd.notna(row['lon']): return (row['lat'], row['lon'])
+        return None
+
+    def _get_provincia_from_comune(self, comune_name):
+        if self.comuni_df is None or not comune_name or comune_name == '.': return ""
+        comune_name = str(comune_name).lower()
+        match = self.comuni_df[self.comuni_df['denominazione_ita_lower'] == comune_name]
+        if not match.empty:
+             prov_col = 'sigla_prov' if 'sigla_prov' in self.comuni_df.columns else 'sigla_provincia'
+             return match.iloc[0].get(prov_col, '').upper()
+        
+        cleaned_comune = re.sub(r'\s*\(.*\)\s*', '', comune_name).strip()
+        match = self.comuni_df[self.comuni_df['denominazione_ita_lower'] == cleaned_comune]
+        if not match.empty:
+             prov_col = 'sigla_prov' if 'sigla_prov' in self.comuni_df.columns else 'sigla_provincia'
+             return match.iloc[0].get(prov_col, '').upper()
+        return ""
+
+    def _extract_province_name_from_string(self, address_str):
+        if not address_str or address_str == '.': return None
+        address_lower = str(address_str).lower().strip()
+        sigla_to_nome_prov = {v: k for k, v in self.prov_code_map.items()}
+        
+        if address_lower.upper() in sigla_to_nome_prov: return sigla_to_nome_prov[address_lower.upper()]
+        match_parens = re.search(r'\(([a-z]{2})\)', address_lower)
+        if match_parens:
+            sigla = match_parens.group(1).upper()
+            if sigla in sigla_to_nome_prov: return sigla_to_nome_prov[sigla]
+
+        match_end = re.search(r'\s([a-z]{2})$', address_lower)
+        if match_end:
+            sigla = match_end.group(1).upper()
+            if sigla in sigla_to_nome_prov: return sigla_to_nome_prov[sigla]
+                
+        for nome_prov in self.prov_code_map.keys():
+            if nome_prov.lower() in address_lower: return nome_prov
+                
+        cleaned_comune = re.sub(r'\s*\(.*\)\s*', '', address_lower).strip()
+        cleaned_comune = re.sub(r'\s*-\s*italia', '', cleaned_comune).strip()
+        cleaned_comune = re.sub(r'\s[a-z]{2}$', '', cleaned_comune).strip()
+        
+        if self.comuni_df is not None:
+            prov_col = 'sigla_prov' if 'sigla_prov' in self.comuni_df.columns else 'sigla_provincia'
+            match = self.comuni_df[self.comuni_df['denominazione_ita_lower'] == cleaned_comune]
+            if not match.empty:
+                sigla = match.iloc[0].get(prov_col, '').upper()
+                return sigla_to_nome_prov.get(sigla, None)
+        return None
+
+    # ==========================================
+    # LOGICA TAB 2: CANDIDATI IT E PLACEMENT PROATTIVO
+    # ==========================================
+    def importa_csv_candidati(self):
+        fps = filedialog.askopenfilenames(title="Seleziona File CSV Candidati", filetypes=[("File CSV", "*.csv")])
+        if not fps: return
+        self.status_var.set("Importazione CSV candidati in corso...")
+        self.root.update_idletasks()
+        
+        selected_mode = self.import_category_combo.get()
+        df_list = []
+        
+        for fp in fps:
+            try:
+                try: df = pd.read_csv(fp, encoding='utf-8-sig', sep=None, engine='python', dtype=str)
+                except: df = pd.read_csv(fp, encoding='latin1', sep=None, engine='python', dtype=str)
+                
+                df.fillna(".", inplace=True)
+                df = df.replace(r'^\s*$', '.', regex=True)
+
+                stack_cols = [c for c in df.columns if 'stack' in c.lower() or 'software' in c.lower() or 'erp' in c.lower()]
+                if stack_cols: df['Stack_Norm'] = df[stack_cols[0]]
+                else: df['Stack_Norm'] = "."
+
+                if selected_mode == "Auto-detect da nome file":
+                    fname = os.path.basename(fp).lower()
+                    cat = "Altro"
+                    if 'develop' in fname or 'software' in fname: cat = "Software Development"
+                    elif 'business' in fname or 'market' in fname or 'sales' in fname: cat = "Sales IT"
+                    elif 'infra' in fname or 'cloud' in fname or 'cyber' in fname: cat = "Infrastruttura"
+                    elif 'data' in fname or 'analytic' in fname or 'intelligence' in fname: cat = "Data Intelligence"
+                    elif 'industrial' in fname or 'embed' in fname: cat = "Industrial & Embedded"
+                    df['Categoria_Macro'] = cat
+                elif selected_mode == "Usa colonna 'Categoria' nel CSV":
+                    cat_cols = [c for c in df.columns if 'categoria' in c.lower()]
+                    if cat_cols: df['Categoria_Macro'] = df[cat_cols[0]]
+                    else: df['Categoria_Macro'] = '.'
+                else:
+                    df['Categoria_Macro'] = selected_mode
+
+                base_cols = {'Nome': '.', 'Job title': '.', 'Seniority': '.', 'Residenza': '.', 'Azienda': '.'}
+                for col, default in base_cols.items():
+                    if col not in df.columns: df[col] = default
+                
+                if 'Residenza specifico' in df.columns: 
+                    df['Località_Norm'] = df.apply(lambda r: r['Residenza specifico'] if r['Residenza specifico'] != '.' else r['Residenza'], axis=1)
+                else: 
+                    df['Località_Norm'] = df['Residenza']
+
+                df_list.append(df)
+            except Exception as e:
+                logging.error(f"Errore caricamento candidati da {fp}: {e}")
+                messagebox.showerror("Errore Import CSV", f"Impossibile leggere il file {os.path.basename(fp)}:\n{e}")
+        
+        if df_list:
+            if not self.df_candidati.empty: self.df_candidati = pd.concat([self.df_candidati] + df_list, ignore_index=True)
+            else: self.df_candidati = pd.concat(df_list, ignore_index=True)
+            self.df_candidati['Target_Count'] = "?"
+            self.applica_filtri_candidati()
+            self.status_var.set(f"Importati in totale {len(self.df_candidati)} candidati.")
+        else:
+            self.status_var.set("Nessun dato candidato importato.")
+
+    def applica_filtri_candidati(self):
+        if self.df_candidati is None or self.df_candidati.empty: return
+        cat = self.filter_cand_cat.get().lower()
+        nome = self.filter_cand_nome.get().lower()
+        loc = self.filter_cand_loc.get().lower()
+        stack_input = self.filter_cand_stack.get()
+        azienda = self.filter_cand_azienda.get().lower()
+        sen = self.filter_cand_sen.get().lower()
+        raggio_str = self.filter_cand_raggio.get().replace(" km", "").strip() if hasattr(self, 'filter_cand_raggio') else ""
+        raggio_km = int(raggio_str) if raggio_str.isdigit() else 0
+
+        df_filtered = self.df_candidati.copy()
+
+        if cat: df_filtered = df_filtered[df_filtered['Categoria_Macro'].str.lower().str.contains(cat, na=False)]
+        if nome: df_filtered = df_filtered[df_filtered['Nome'].str.lower().str.contains(nome, na=False)]
+        if azienda: df_filtered = df_filtered[df_filtered['Azienda'].str.lower().str.contains(azienda, na=False)]
+        if sen: df_filtered = df_filtered[df_filtered['Seniority'].astype(str).str.lower().str.contains(sen, na=False)]
+        
+        if loc:
+            if raggio_km > 0:
+                coord_partenza = self.get_coords_from_address(loc)
+                if not coord_partenza: df_filtered = pd.DataFrame(columns=df_filtered.columns)
+                else:
+                    def is_within_radius(cand_loc_str):
+                        if not cand_loc_str or cand_loc_str == '.': return False
+                        coords_dest = self.get_coords_from_address(str(cand_loc_str).strip())
+                        if not coords_dest: return False
+                        return self._calcola_distanza(coord_partenza[0], coord_partenza[1], coords_dest[0], coords_dest[1]) <= raggio_km
+                    df_filtered = df_filtered[df_filtered['Località_Norm'].apply(is_within_radius)]
+            else:
+                df_filtered = df_filtered[df_filtered['Località_Norm'].str.lower().str.contains(loc, na=False)]
+        
+        if stack_input.strip():
+            for tech in [t.strip() for t in stack_input.split(',') if t.strip()]:
+                pattern = r'(?<![a-zA-Z0-9_+#])' + re.escape(tech) + r'(?![a-zA-Z0-9_+#])'
+                df_filtered = df_filtered[df_filtered['Stack_Norm'].str.contains(pattern, regex=True, case=False, na=False)]
+
+        self.df_candidati_filtrato = df_filtered
+        for item in self.tree_cand.get_children(): self.tree_cand.delete(item)
+        for idx, row in df_filtered.iterrows():
+            self.tree_cand.insert('', tk.END, values=(
+                row.get('Categoria_Macro', ''), row.get('Nome', ''), row.get('Job title', ''),
+                row.get('Stack_Norm', ''), row.get('Seniority', ''), row.get('Località_Norm', ''),
+                row.get('Azienda', ''), row.get('Target_Count', '?')
+            ))
+        self.status_var.set(f"Candidati filtrati: {len(df_filtered)}")
+
+    def match_candidato_su_webchase(self):
+        sel = self.tree_cand.selection()
+        if not sel:
+            messagebox.showwarning("Attenzione", "Seleziona un candidato per cercare posizioni compatibili in Web Chase (Tab 4).")
+            return
+            
+        vals = self.tree_cand.item(sel[0], 'values')
+        cand_nome = vals[1]
+        cand_job = str(vals[2]).lower()
+        cand_stack_str = str(vals[3]).lower()
+        cand_loc = str(vals[5])
+        
+        if not cand_loc or cand_loc == "." or not cand_stack_str or cand_stack_str == ".":
+            messagebox.showinfo("Info", "Il candidato selezionato non ha località o stack validi per il matching.")
+            return
+
+        coord_cand = self.get_coords_from_address(cand_loc)
+        if not coord_cand:
+            messagebox.showwarning("Errore", "Impossibile geolocalizzare il candidato.")
+            return
+
+        cand_stack = set([t.strip() for t in cand_stack_str.split(',') if t.strip()])
+        
+        # Estrazione Specialty Candidato
+        cand_specialty = None
+        if "full" in cand_job or "fullstack" in cand_job: cand_specialty = "full"
+        elif "front" in cand_job or "frontend" in cand_job: cand_specialty = "front"
+        elif "back" in cand_job or "backend" in cand_job: cand_specialty = "back"
+
+        self.root.config(cursor="watch"); self.root.update_idletasks()
+        risultati = []
+        
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                conn.row_factory = sqlite3.Row
+                # Recuperiamo tutte le posizioni dal DB Digital (Web Chase)
+                rows = conn.execute(f"SELECT * FROM {TABLE_DIGITAL} WHERE {COL_TECH_STACK} IS NOT NULL AND {COL_TECH_STACK} != ''").fetchall()
+                
+                for r in rows:
+                    pos_az = r[COL_NOME_AZIENDA]
+                    pos_loc = r[COL_COMUNE]
+                    pos_lat = r[COL_LAT]
+                    pos_lon = r[COL_LON]
+                    pos_stack_str = str(r[COL_TECH_STACK] or "").lower()
+                    pos_ruolo = str(r[COL_NOTE] or "").replace("Ruoli: ", "").replace("Da WebChase: ", "").strip()
+                    
+                    if pd.isna(pos_lat) or pd.isna(pos_lon): continue
+                    
+                    # 1. Filtro Distanza
+                    distanza = self._calcola_distanza(coord_cand[0], coord_cand[1], pos_lat, pos_lon)
+                    if distanza > 50.0: continue
+                    
+                    # 2. Filtro Stack
+                    pos_stack = set([t.strip() for t in pos_stack_str.split(',') if t.strip()])
+                    tech_in_comune = cand_stack.intersection(pos_stack)
+                    match_stack_count = len(tech_in_comune)
+                    if match_stack_count < 1: continue
+                    
+                    # 3. Punteggio Specialty Posizione
+                    pos_specialty = None
+                    pos_text = (pos_az + " " + pos_ruolo).lower()
+                    if "full" in pos_text or "fullstack" in pos_text: pos_specialty = "full"
+                    elif "front" in pos_text or "frontend" in pos_text: pos_specialty = "front"
+                    elif "back" in pos_text or "backend" in pos_text: pos_specialty = "back"
+                    
+                    score_specialty = 0
+                    if pos_specialty:
+                        if pos_specialty == "front" and cand_specialty in ["front", "full"]: score_specialty = 30
+                        elif pos_specialty == "back" and cand_specialty in ["back", "full"]: score_specialty = 30
+                        elif pos_specialty == "full" and cand_specialty == "full": score_specialty = 30
+                    else:
+                        score_specialty = 15 # Se non specificato, bonus neutro
+                        
+                    # 4. Calcolo Punteggi Finali
+                    score_stack = match_stack_count * 15
+                    score_sim = difflib.SequenceMatcher(None, pos_ruolo.lower(), cand_job).ratio() * 30
+                    penalita_dist = distanza * 0.2
+                    
+                    total_score = round((score_specialty + score_stack + score_sim) - penalita_dist, 1)
+                    
+                    risultati.append({
+                        'Azienda': pos_az,
+                        'Ruolo': pos_ruolo,
+                        'Sede': pos_loc,
+                        'Distanza': distanza,
+                        'Stack Match': ", ".join(sorted(list(tech_in_comune))).title(),
+                        'Score': total_score
+                    })
+            
+            risultati.sort(key=lambda x: x['Score'], reverse=True)
+            
+            if not risultati:
+                messagebox.showinfo("Nessun Match", "Nessuna posizione Web Chase in Tab 4 soddisfa i filtri per questo candidato.")
+                return
+            
+            TargetPositionsDialog(self.root, risultati, cand_nome)
+            
+        except Exception as e:
+            logging.error(f"Errore match_candidato_su_webchase: {e}", exc_info=True)
+            messagebox.showerror("Errore", f"Errore durante il matching: {e}")
+        finally:
+            self.root.config(cursor="")
+
+    def calcola_target_candidati(self):
+        """Calcola i target proattivi incrociando i candidati del Tab 2 su sé stessi e sul DB Digital (Tab 4)"""
+        if self.df_candidati is None or self.df_candidati.empty: return
+        self.root.config(cursor="watch"); self.root.update_idletasks()
+        try:
+            aziende_tab2 = {}
+            invalid = ["", "/", "-", ".", "nd", "n.d.", "nessuna", "freelance"]
+            for _, row in self.df_candidati.iterrows():
+                az = str(row.get('Azienda', '')).strip()
+                loc = str(row.get('Località_Norm', '')).strip()
+                st = str(row.get('Stack_Norm', '')).strip()
+                if az.lower() in invalid: continue
+                if az not in aziende_tab2: aziende_tab2[az] = {'locs': [], 'stack': set()}
+                if loc and loc != '.': aziende_tab2[az]['locs'].append(loc)
+                if st and st != '.': aziende_tab2[az]['stack'].update([t.strip().lower() for t in st.split(',') if t.strip()])
+
+            aziende_pool = []
+            for az_nome, data in aziende_tab2.items():
+                if not data['locs']: continue
+                sede = max(set(data['locs']), key=data['locs'].count)
+                coords = self.get_coords_from_address(sede)
+                if coords: aziende_pool.append({'nome': az_nome.lower(), 'lat': coords[0], 'lon': coords[1], 'stack': data['stack']})
+
+            # AZIONE 3: Aggiungi Aziende del Tab 4 (Digital) al Pool
+            try:
+                with sqlite3.connect(self.DB_NAME) as conn:
+                    cursor = conn.cursor()
+                    cursor.execute(f"SELECT {COL_NOME_AZIENDA}, {COL_LAT}, {COL_LON}, {COL_TECH_STACK} FROM {TABLE_DIGITAL} WHERE {COL_TECH_STACK} IS NOT NULL AND {COL_TECH_STACK} != ''")
+                    for row in cursor.fetchall():
+                        nome_d, lat_d, lon_d, stack_d = row
+                        if lat_d is not None and lon_d is not None:
+                            stack_set = set([t.strip().lower() for t in stack_d.split(',') if t.strip()])
+                            aziende_pool.append({'nome': nome_d.lower(), 'lat': lat_d, 'lon': lon_d, 'stack': stack_set})
+            except Exception as e:
+                logging.error(f"Errore inclusione TAB4 in pool target: {e}")
+
+            def analizza_candidato(row):
+                cloc = str(row.get('Località_Norm', '')).strip()
+                cst = str(row.get('Stack_Norm', '')).strip()
+                caz = str(row.get('Azienda', '')).strip().lower()
+                if not cloc or cloc == "." or not cst or cst == ".": return "0"
+                ccrd = self.get_coords_from_address(cloc)
+                if not ccrd: return "Geo-Err"
+                cstack = set([t.strip().lower() for t in cst.split(',') if t.strip()])
+                if not cstack: return "0"
+                trovati = 0
+                for az in aziende_pool:
+                    if az['nome'] == caz: continue
+                    if self._calcola_distanza(ccrd[0], ccrd[1], az['lat'], az['lon']) <= 45.0:
+                        if len(cstack.intersection(az['stack'])) >= 1: trovati += 1
+                return str(trovati)
+
+            self.df_candidati['Target_Count'] = self.df_candidati.apply(analizza_candidato, axis=1)
+            self.applica_filtri_candidati()
+        finally: self.root.config(cursor="")
+
+    def mostra_target_candidato(self, event=None):
+        sel = self.tree_cand.selection()
+        if not sel: return
+        vals = self.tree_cand.item(sel[0], 'values')
+        TargetCompaniesDialog(self.root, self, vals[1], vals[5], vals[3], vals[6])
+
+    def reset_filtri_candidati(self):
+        self.filter_cand_cat.set("")
+        self.filter_cand_nome.delete(0, tk.END)
+        self.filter_cand_loc.delete(0, tk.END)
+        self.filter_cand_stack.delete(0, tk.END)
+        self.filter_cand_azienda.delete(0, tk.END)
+        self.filter_cand_sen.delete(0, tk.END)
+        if hasattr(self, 'filter_cand_raggio'): self.filter_cand_raggio.set("") 
+        self.applica_filtri_candidati()
+
+    def auto_popola_stack_aziende(self):
+        if self.df_candidati is None or self.df_candidati.empty:
+            messagebox.showinfo("Info", "Importa prima i candidati nel Tab 2.")
+            return
+
+        self.status_var.set("Associazione stack in corso...")
+        self.root.update_idletasks()
+
+        stack_per_azienda = {}
+        for _, row in self.df_candidati.iterrows():
+            az = str(row.get('Azienda', '')).strip()
+            st = str(row.get('Stack_Norm', '')).strip()
+            if az and az.lower() not in ["", "/", "-", ".", "nd", "n.d.", "nessuna", "freelance"]:
+                if st and st != ".":
+                    if az not in stack_per_azienda: stack_per_azienda[az] = set()
+                    for tech in st.split(','):
+                        tech_clean = tech.strip()
+                        if tech_clean: stack_per_azienda[az].add(tech_clean)
+
+        if not stack_per_azienda:
+            self.status_var.set("Nessuno stack valido trovato nei candidati.")
+            return
+
+        aggiornate = 0
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                db_aziende_df = pd.read_sql(f"SELECT {COL_ID}, {COL_NOME_AZIENDA}, {COL_TECH_STACK} FROM {TABLE_AZIENDE}", conn)
+                
+                db_nomi_dict = {}
+                for idx, r in db_aziende_df.iterrows():
+                    n = r[COL_NOME_AZIENDA]
+                    clean_n = str(n).lower().replace(' srl', '').replace(' s.r.l.', '').replace(' spa', '').replace(' s.p.a.', '').strip()
+                    db_nomi_dict[clean_n] = n
+
+                cur = conn.cursor()
+                
+                for cand_az, techs in stack_per_azienda.items():
+                    cand_az_clean = str(cand_az).lower().replace(' srl', '').replace(' s.r.l.', '').replace(' spa', '').replace(' s.p.a.', '').strip()
+                    
+                    matches = difflib.get_close_matches(cand_az_clean, list(db_nomi_dict.keys()), n=1, cutoff=0.75)
+                    if matches:
+                        db_match_real_name = db_nomi_dict[matches[0]]
+                        row_db = db_aziende_df[db_aziende_df[COL_NOME_AZIENDA] == db_match_real_name].iloc[0]
+                        db_id = row_db[COL_ID]
+                        current_stack = str(row_db[COL_TECH_STACK] or "").strip()
+
+                        current_techs = set([t.strip() for t in current_stack.split(',') if t.strip()])
+                        current_techs.update(techs)
+                        new_stack = ", ".join(sorted(list(current_techs)))
+
+                        if new_stack != current_stack:
+                            cur.execute(f"UPDATE {TABLE_AZIENDE} SET {COL_TECH_STACK} = ? WHERE {COL_ID} = ?", (new_stack, int(db_id)))
+                            aggiornate += 1
+                conn.commit()
+            
+            messagebox.showinfo("Completato", f"Associazione completata.\n{aggiornate} aziende aggiornate con nuovo stack nel database.")
+            self.applica_filtri() 
+            self.status_var.set("Pronto.")
+        except Exception as e:
+            messagebox.showerror("Errore", f"Errore durante l'associazione: {e}")
+
+    def apri_finestra_ricerca_inversa(self):
+        if self.df_candidati is None or self.df_candidati.empty:
+            messagebox.showwarning("Attenzione", "Importa prima i file dei candidati IT.")
+            return
+        ReverseStackDialog(self.root, self)
+
+    def genera_grafici(self):
+        if not MATPLOTLIB_AVAILABLE:
+            messagebox.showerror("Errore", "Matplotlib non installato (pip install matplotlib).")
+            return
+        if self.df_candidati_filtrato is None or self.df_candidati_filtrato.empty:
+            messagebox.showinfo("Nessun dato", "Nessun candidato presente.")
+            return
+        df_plot = self.df_candidati_filtrato.copy()
+        df_plot['Località_Norm'] = df_plot['Località_Norm'].replace('.', 'Non Specificato')
+        import matplotlib.pyplot as plt
+        cat_counts = df_plot['Categoria_Macro'].value_counts()
+        loc_counts = df_plot['Località_Norm'].str.title().value_counts().head(15)
+        plt.style.use('ggplot')
+        fig, axs = plt.subplots(1, 2, figsize=(14, 6))
+        cat_counts.plot(kind='bar', ax=axs[0], color='#00308f')
+        axs[0].set_title('Densità per Categoria')
+        axs[0].set_ylabel('Num. Candidati')
+        axs[0].tick_params(axis='x', rotation=45)
+        
+        merged_geo = pd.DataFrame()
+        if self.comuni_df is not None:
+            df_counts = df_plot['Località_Norm'].str.lower().value_counts().reset_index()
+            df_counts.columns = ['comune', 'count']
+            merged_geo = pd.merge(df_counts, self.comuni_df, left_on='comune', right_on='denominazione_ita_lower', how='inner')
+        if not merged_geo.empty and len(merged_geo) > 1:
+            sc = axs[1].scatter(merged_geo['lon'], merged_geo['lat'], s=merged_geo['count']*80, alpha=0.6, c='orange', edgecolors='red')
+            for i, row in merged_geo.iterrows(): axs[1].annotate(row['denominazione_ita'], (row['lon'], row['lat']), fontsize=8)
+            axs[1].set_title('Distribuzione Geografica')
+            axs[1].set_xlabel('Lon'); axs[1].set_ylabel('Lat')
+        else:
+            loc_counts.plot(kind='bar', ax=axs[1], color='orange')
+            axs[1].set_title('Top 15 Località')
+            axs[1].set_ylabel('Num. Candidati')
+            axs[1].tick_params(axis='x', rotation=45)
+        plt.tight_layout()
+        plt.show(block=False)
+
+    # ==========================================
+    # LOGICA MAPPA E DETTAGLI (TAB 3)
+    # ==========================================
+    def visualizza_mappa_stress(self):
+         if self.summary_df is None:
+             messagebox.showinfo("Dati Mancanti", "Caricare prima il Masterdata CSV dello Stress HR.")
+             return
+         self.mappa_canvas.draw_map(self.summary_df, mode='stress')
+         self.status_label_map.config(text="Visualizzazione: Livello Stress HR")
+
+    def visualizza_mappa_macrosettori(self):
+         try:
+             with sqlite3.connect(self.DB_NAME) as conn:
+                 province_mapping = {v: k for k,v in self.prov_code_map.items()}
+                 query = f"SELECT {COL_PROVINCIA}, {COL_MACROSETTORE} FROM {TABLE_AZIENDE} WHERE {COL_PROVINCIA} IS NOT NULL"
+                 df = pd.read_sql_query(query, conn)
+                 df['Provincia'] = df[COL_PROVINCIA].str.upper().map(province_mapping).fillna(df[COL_PROVINCIA])
+                 df[COL_MACROSETTORE] = df[COL_MACROSETTORE].astype(str).fillna('Non Specificato')
+                 province_macro_count = df.groupby(['Provincia', COL_MACROSETTORE]).size().reset_index(name='Count')
+                 most_common_macro = province_macro_count.loc[province_macro_count.groupby('Provincia')['Count'].idxmax()]
+                 province_df = most_common_macro.rename(columns={COL_MACROSETTORE: 'MostCommonMacrosector'})
+                 self.mappa_canvas.draw_map(province_df, mode='macrosector')
+                 self.status_label_map.config(text="Visualizzazione: Macrosettore Prevalente Aziende (dal Database)")
+         except Exception as e:
+             messagebox.showerror("Errore", f"Errore: {e}")
+
+    def visualizza_mappa_fatturato(self):
+         try:
+             with sqlite3.connect(self.DB_NAME) as conn:
+                 province_mapping = {v: k for k,v in self.prov_code_map.items()}
+                 query = f"SELECT {COL_PROVINCIA}, {COL_FATTURATO_NUMERICO} FROM {TABLE_AZIENDE} WHERE {COL_FATTURATO_NUMERICO} > 0"
+                 df = pd.read_sql_query(query, conn)
+                 if df.empty: messagebox.showinfo("Info", "Nessun dato di fatturato."); return
+                 df['Provincia'] = df[COL_PROVINCIA].str.upper().map(province_mapping).fillna(df[COL_PROVINCIA])
+                 average_sales = df.groupby('Provincia')[COL_FATTURATO_NUMERICO].mean().reset_index()
+                 average_sales = average_sales.rename(columns={COL_FATTURATO_NUMERICO: 'AverageFatturato'})
+                 self.mappa_canvas.draw_map(average_sales, mode='sales')
+                 self.status_label_map.config(text="Visualizzazione: Fatturato Medio Aziende (dal Database)")
+         except Exception as e:
+             messagebox.showerror("Errore", f"Errore: {e}")
+
+    def visualizza_mappa_profili_richiesti(self):
+         if self.df_offerte is None:
+             if messagebox.askyesno("Dati Mancanti", "Nessun file WebChase (Demand) caricato. Vuoi caricarlo ora?"):
+                 path = filedialog.askopenfilename(filetypes=[("CSV", "*.csv")])
+                 if not path: return
+                 try:
+                     self.df_offerte = pd.read_csv(path, sep=None, engine='python', on_bad_lines='skip', dtype=str)
+                     self.df_offerte.fillna(".", inplace=True)
+                     self.df_offerte = self.df_offerte.replace(r'^\s*$', '.', regex=True)
+                     self.df_offerte.columns = [c.strip().upper() for c in self.df_offerte.columns]
+                 except Exception as e: messagebox.showerror("Errore", f"Errore: {e}"); return
+             else: return
+             
+         df_demand = self.df_offerte.copy()
+         sede_col = next((c for c in df_demand.columns if 'SEDE' in c.upper() or 'LOCALITA' in c.upper()), 'SEDE')
+         if sede_col not in df_demand.columns: return
+             
+         df_demand['SEDE_CLEAN'] = df_demand[sede_col].astype(str)
+         df_demand['Provincia'] = df_demand['SEDE_CLEAN'].apply(self._extract_province_name_from_string)
+         
+         demand_counts = df_demand['Provincia'].value_counts().reset_index()
+         demand_counts.columns = ['Provincia', 'DemandCount']
+         
+         totale = len(df_demand)
+         mappati = demand_counts['DemandCount'].sum() if not demand_counts.empty else 0
+         non_mappati = totale - mappati
+         
+         if demand_counts.empty:
+             messagebox.showinfo("Risultato", f"Nessuna sede mappata correttamente. Totale righe: {totale}")
+             return
+             
+         self.mappa_canvas.draw_map(demand_counts, mode='demand')
+         self.status_label_map.config(text=f"Mappa Demand | Totale: {totale} | Mappati in Regione: {mappati} | Non Localizzati (es. '.' o altra regione): {non_mappati}")
+
+    def visualizza_mappa_densita_candidati(self):
+         if self.df_candidati is None or self.df_candidati.empty:
+             messagebox.showwarning("Dati Mancanti", "Non hai importato candidati IT nella Tab 2.")
+             return
+         df_supply = self.df_candidati.copy()
+         loc_col = next((c for c in df_supply.columns if 'LOCALIT' in c.upper() or 'CITTA' in c.upper() or 'RESIDENZA' in c.upper()), None)
+         if not loc_col: return
+             
+         df_supply['LOC_CLEAN'] = df_supply[loc_col].astype(str)
+         df_supply['Provincia'] = df_supply['LOC_CLEAN'].apply(self._extract_province_name_from_string)
+         
+         supply_counts = df_supply['Provincia'].value_counts().reset_index()
+         supply_counts.columns = ['Provincia', 'CandidateCount']
+         
+         totale = len(df_supply)
+         mappati = supply_counts['CandidateCount'].sum() if not supply_counts.empty else 0
+         non_mappati = totale - mappati
+
+         if supply_counts.empty:
+             messagebox.showinfo("Risultato", f"Nessun candidato mappato. Totale righe: {totale}")
+             return
+             
+         self.mappa_canvas.draw_map(supply_counts, mode='supply')
+         self.status_label_map.config(text=f"Mappa Candidati | Totale: {totale} | Mappati in Regione: {mappati} | Non Localizzati (es. '.' o altra regione): {non_mappati}")
+
+    def show_province_stress_details(self, province_name):
+         prov_data = self.raw_data_df[self.raw_data_df['MACROPROVINCIA'].str.contains(province_name, case=False, na=False)] if self.raw_data_df is not None else pd.DataFrame()
+         ProvinceStressDetailsWindow(self.root, self, province_name, prov_data)
+    
+    def show_province_turnover_details(self, province_name):
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                prov_code = self.prov_code_map.get(province_name, province_name[:2].upper())
+                query = f"SELECT {COL_MACROSETTORE} as Macrosettore, COUNT(*) as count, AVG({COL_FATTURATO_NUMERICO}) as mean FROM {TABLE_AZIENDE} WHERE {COL_PROVINCIA} = ? AND {COL_FATTURATO_NUMERICO} > 0 GROUP BY {COL_MACROSETTORE}"
+                df = pd.read_sql_query(query, conn, params=(prov_code,))
+                df['median'] = df['mean']
+        except Exception: df = pd.DataFrame()
+        ProvinceTurnoverDetailsWindow(self.root, self, province_name, df)
+
+    def show_province_companies_details(self, province_name):
+        ProvinceCompaniesWindow(self.root, self, province_name)
+
+    def show_province_demand_details(self, province_name):
+        if self.df_offerte is None: return
+        sede_col = next((c for c in self.df_offerte.columns if 'SEDE' in c.upper() or 'LOCALITA' in c.upper()), 'SEDE')
+        filtered_df = self.df_offerte[self.df_offerte[sede_col].apply(lambda x: self._extract_province_name_from_string(x) == province_name)].copy()
+        ProvinceDemandDetailsWindow(self.root, self, province_name, filtered_df)
+
+    def show_province_supply_details(self, province_name):
+        if self.df_candidati is None: return
+        loc_col = next((c for c in self.df_candidati.columns if 'LOCALIT' in c.upper() or 'CITTA' in c.upper() or 'RESIDENZA' in c.upper()), None)
+        if not loc_col: return
+        filtered_df = self.df_candidati[self.df_candidati[loc_col].apply(lambda x: self._extract_province_name_from_string(x) == province_name)].copy()
+        ProvinceDemandDetailsWindow(self.root, self, province_name, filtered_df)
+
+    def carica_masterdata_csv(self):
+        self.csv_filepath = filedialog.askopenfilename(title="Seleziona CSV Stress HR", filetypes=[("File CSV", "*.csv")])
+        if not self.csv_filepath: return
+        self.status_var.set("Caricamento Masterdata..."); self.root.update_idletasks()
+        try:
+            df = pd.read_csv(self.csv_filepath, dtype=str)
+            df.fillna(".", inplace=True)
+            df = df.replace(r'^\s*$', '.', regex=True)
+            self.raw_data_df = df
+            self._calcola_tabella_riassuntiva(self.raw_data_df)
+            messagebox.showinfo("Successo", f"Caricate {len(self.raw_data_df)} righe di dati stress.")
+            self.btn_aggiungi_stress.config(state="normal")
+            self.btn_salva_stress.config(state="normal")
+            self.status_label_map.config(text=f"Dati caricati: {os.path.basename(self.csv_filepath)}")
+        except Exception as e:
+            messagebox.showerror("Errore", f"Impossibile leggere il file masterdata.\n{e}")
+        finally:
+            self.status_var.set("Pronto.")
+
+    def _calcola_stress_score(self, s60gg, giorni_ultima, company_count):
+        s60gg = pd.to_numeric(s60gg, errors='coerce')
+        if pd.isna(s60gg): s60gg = 0
+        giorni_ultima = pd.to_numeric(giorni_ultima, errors='coerce')
+        if pd.isna(giorni_ultima): giorni_ultima = 999
+        num_aziende = max(1, company_count)
+        densita_score = min((s60gg / num_aziende) * 2000, 75)
+        volume_score = min(s60gg * 5, 50)
+        recency_bonus = 0
+        if giorni_ultima <= 7: recency_bonus = 40
+        elif giorni_ultima <= 14: recency_bonus = 20
+        elif giorni_ultima <= 30: recency_bonus = 10
+        return min(densita_score + volume_score + recency_bonus, 150)
+
+    def _calcola_tabella_riassuntiva(self, df_source):
+        df_lavoro = df_source.copy()
+        today = datetime.now()
+        prov_code_map_inv = {v: k for k, v in self.prov_code_map.items()}
+        summary_list = []
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                company_counts_df = pd.read_sql_query(f"SELECT {COL_PROVINCIA}, COUNT(*) as count FROM {TABLE_AZIENDE} GROUP BY {COL_PROVINCIA}", conn)
+            company_counts_df['Provincia'] = company_counts_df[COL_PROVINCIA].str.upper().map(prov_code_map_inv)
+            company_counts = company_counts_df.set_index('Provincia')['count'].to_dict()
+            
+            date_col = next((c for c in df_lavoro.columns if 'DATA' in c.upper() or 'DATE' in c.upper()), None)
+            prov_col = next((c for c in df_lavoro.columns if 'PROV' in c.upper()), 'MACROPROVINCIA')
+
+            for provincia_nome in self.prov_code_map.keys():
+                prov_df = df_lavoro[df_lavoro[prov_col].astype(str).str.contains(provincia_nome, case=False, na=False)].copy()
+                s60gg, giorni_ultima, data_ultima_str = 0, 999, "N/A"
+                if not prov_df.empty:
+                    prov_df[date_col] = pd.to_datetime(prov_df[date_col], dayfirst=True, errors='coerce')
+                    prov_df.dropna(subset=[date_col], inplace=True)
+                    if not prov_df.empty:
+                        s60gg = prov_df[prov_df[date_col] >= (today - timedelta(days=60))].shape[0]
+                        last_signal = prov_df.loc[prov_df[date_col].idxmax()]
+                        giorni_ultima = (today.date() - last_signal[date_col].date()).days
+                        data_ultima_str = last_signal[date_col].strftime('%d/%m/%Y')
+                aziende_in_prov = company_counts.get(provincia_nome, 0)
+                score = self._calcola_stress_score(s60gg, giorni_ultima, aziende_in_prov)
+                summary_list.append({'Provincia': provincia_nome, 'S60GG': s60gg, 'Data Ultima Segnalazione': data_ultima_str, 'Giorni da Ultima Segnalazione': giorni_ultima, 'Aziende Target': aziende_in_prov, 'score': score})
+            self.summary_df = pd.DataFrame(summary_list)
+            def score_to_level(s):
+                if s >= 80: return '1 - Alto'
+                if s >= 40: return '2 - Medio'
+                if s > 0: return '3 - Basso'
+                return '4 - Nessuno'
+            self.summary_df['STRESS_LEVEL'] = self.summary_df['score'].apply(score_to_level)
+            if self.indicatori_regionali:
+                 self.aggiorna_indicatori()
+            self.visualizza_mappa_stress()
+        except Exception as e:
+            messagebox.showerror("Errore", f"Errore nel calcolo dello stress.\n{e}")
+
+    def aggiorna_indicatori(self):
+        mappa = {"Veneto": ["VE", "PD", "RO", "VR", "VI", "TV", "BL"], 
+                 "Friuli Venezia-Giulia": ["TS", "GO", "UD", "PN"], 
+                 "Trentino Alto Adige": ["TN", "BZ"]}
+        prov_map_inv = {v: k for k,v in self.prov_code_map.items()}
+        for regione, sigle in mappa.items():
+            nomi_province = [prov_map_inv.get(s) for s in sigle if prov_map_inv.get(s)]
+            dati_regione = self.summary_df[self.summary_df['Provincia'].isin(nomi_province)]
+            score_medio = dati_regione['score'].mean() if not dati_regione.empty else 0
+            if regione in self.indicatori_regionali: self.indicatori_regionali[regione].set_value(score_medio)
+
+    def apri_dialog_aggiungi(self):
+        dialog = AddSignalDialog(self.root)
+        self.root.wait_window(dialog)
+        if dialog.result:
+            new_data_df = pd.DataFrame([dialog.result])
+            new_data_df['DATA'] = pd.to_datetime(new_data_df['DATA'])
+            self.raw_data_df = pd.concat([self.raw_data_df, new_data_df], ignore_index=True)
+            self._calcola_tabella_riassuntiva(self.raw_data_df)
+            messagebox.showinfo("Successo", "Nuova segnalazione aggiunta in memoria.")
+
+    def salva_modifiche_csv(self):
+        if self.raw_data_df is None or not self.csv_filepath: return
+        if messagebox.askyesno("Salva", "Sovrascrivere il file CSV master?"):
+            try:
+                df_to_save = self.raw_data_df.copy()
+                date_col = next((c for c in df_to_save.columns if 'DATA' in c.upper()), 'DATA')
+                if date_col in df_to_save.columns:
+                    if pd.api.types.is_datetime64_any_dtype(df_to_save[date_col]):
+                        df_to_save[date_col] = df_to_save[date_col].dt.strftime('%d/%m/%Y')
+                df_to_save.to_csv(self.csv_filepath, index=False)
+                messagebox.showinfo("Successo", "Modifiche salvate con successo.")
+            except Exception as e: messagebox.showerror("Errore", f"Impossibile salvare.\n{e}")
+
+    # ==========================================
+    # LOGICA TAB 1: FUNZIONI ORIGINALI E BASE
+    # ==========================================
+    def toggle_details_panel(self):
+        if self.input_labelframe.winfo_ismapped():
+            self.input_labelframe.grid_remove()
+            self.toggle_details_button.config(text="Mostra Dettagli")
+        else:
+            self.input_labelframe.grid()
+            self.toggle_details_button.config(text="Nascondi Dettagli")
+
+    def toggle_filters_panel(self):
+        if self.filter_action_labelframe.winfo_ismapped():
+            self.filter_action_labelframe.grid_remove()
+            self.toggle_filters_button.config(text="Mostra Filtri")
+        else:
+            self.filter_action_labelframe.grid()
+            self.toggle_filters_button.config(text="Nascondi Filtri")
+
+    def _collect_disablable_buttons(self):
+        self.all_buttons_to_disable = []
+        try:
+            for widget in self.action_buttons_frame.winfo_children(): self.all_buttons_to_disable.append(widget)
+            for widget in self.filter_frame.winfo_children(): self.all_buttons_to_disable.append(widget)
+        except: pass
+
+    def _load_and_set_macrosettori_options(self):
+        input_combo = self.entry_map.get(COL_MACROSETTORE)
+        if input_combo:
+            input_combo['values'] = MACROSETTORI_LIST
+            input_combo.set("Non Specificato")
+
+    def _calcola_distanza(self, lat1, lon1, lat2, lon2):
+        if any(v is None or pd.isna(v) for v in [lat1, lon1, lat2, lon2]): return float('inf')
+        R = 6371
+        d_lat = radians(lat2 - lat1); d_lon = radians(lon2 - lon1)
+        a = (sin(d_lat / 2) ** 2) + cos(radians(lat1)) * cos(radians(lat2)) * (sin(d_lon / 2) ** 2)
+        c = 2 * atan2(sqrt(a), sqrt(1 - a))
+        return R * c
+
+    def get_numeric_fatturato(self, value_str):
+        if not isinstance(value_str, str) or not value_str.strip() or value_str == '.': return None
+        txt = value_str.upper().replace('€','').strip(); mult = 1
+        if 'MILIARDI' in txt: mult,txt = 1e9,txt.replace('MILIARDI','').strip()
+        elif 'MILIONI' in txt: mult,txt = 1e6,txt.replace('MILIONI','').strip()
+        elif 'MLN' in txt: mult,txt = 1e6,txt.replace('MLN','').strip()
+        else:
+            m = re.match(r'([\d\.,\s]+)([BMK])(\s*.*)?$',txt,re.I)
+            if m: num_part,sfx = m.group(1).strip(),m.group(2).upper(); mult = {'B':1e9,'M':1e6,'K':1e3}.get(sfx,1); txt = num_part
+        txt = txt.strip()
+        if ',' in txt and '.' in txt: txt = txt.replace('.','').replace(',','.') if txt.rfind(',') > txt.rfind('.') else txt.replace(',','')
+        elif ',' in txt: txt = txt.replace(',','.')
+        try:
+            txt = "".join(txt.split()); txt = re.sub(r'[^\d\.-]','',txt)
+            return float(txt) * mult if txt else None
+        except ValueError: return None
+
+    def ordina_colonna(self, col_id_treeview):
+        if col_id_treeview == COL_MACROSETTORE: db_col = self.columns_map_tree_to_db[COL_MACROSETTORE]
+        else: db_col = self.columns_map_tree_to_db.get(col_id_treeview, col_id_treeview)
+        found = False
+        for i, (col, asc) in enumerate(self.sort_order):
+            if ' '.join(str(col).split()) == ' '.join(str(db_col).split()):
+                self.sort_order[i] = (db_col, not asc)
+                found = True
+                break
+        if not found: self.sort_order.append((db_col, True))
+        self.applica_filtri()
+
+    def carica_dati(self, filter_nome="", filter_comune="", filter_microsettori=[], filter_province=[], filter_fatturato_min_str="", filter_fatturato_max_str="", filter_macrosettori=[], filter_partenza="", filter_raggio_km=0, filter_sic1=[], filter_sic2=[]):
+        for i in self.tree.get_children(): self.tree.delete(i)
+        self.status_var.set("Caricamento..."); self.root.config(cursor="watch"); self.root.update_idletasks()
+        try:
+            coord_partenza = None
+            if filter_partenza and filter_raggio_km > 0:
+                coord_partenza = self.get_coords_from_address(filter_partenza)
+                if not coord_partenza: filter_raggio_km = 0
+            
+            with sqlite3.connect(self.DB_NAME) as conn:
+                conn.row_factory = sqlite3.Row
+                select_cols_set = {c[5] for c in self.columns_display_config if 'CASE' not in str(c[5]) and c[5] != COL_DISTANZA}
+                select_cols_set.update([COL_ID, COL_FATTURATO_NUMERICO, COL_LAT, COL_LON, COL_MACROSETTORE])
+                select_cols = sorted(list(select_cols_set))
+                
+                base_q = f"SELECT {','.join(select_cols)} FROM {TABLE_AZIENDE}"
+                where, params_list = [], []
+                
+                if filter_nome: where.append(f"LOWER({COL_NOME_AZIENDA}) LIKE ?"); params_list.append(f"%{filter_nome.lower()}%")
+                if filter_comune: where.append(f"LOWER({COL_COMUNE}) LIKE ?"); params_list.append(f"%{filter_comune.lower()}%")
+                if filter_province: where.append(f"{COL_PROVINCIA} IN ({', '.join(['?']*len(filter_province))})"); params_list.extend(filter_province)
+                if filter_microsettori: where.append(f"{COL_SETTORE} IN ({', '.join(['?']*len(filter_microsettori))})"); params_list.extend(filter_microsettori)
+                if filter_sic1: sic1_codes = [s.split(' - ')[0] for s in filter_sic1]; where.append(f"{COL_SIC1} IN ({', '.join(['?']*len(sic1_codes))})"); params_list.extend(sic1_codes)
+                if filter_sic2: sic2_codes = [s.split(' - ')[0] for s in filter_sic2]; where.append(f"{COL_SIC2} IN ({', '.join(['?']*len(sic2_codes))})"); params_list.extend(sic2_codes)
+                if filter_macrosettori:
+                    macro_conditions = []; clean_macros = [m for m in filter_macrosettori if m != "Non Specificato"]
+                    if "Non Specificato" in filter_macrosettori: macro_conditions.append(f"({COL_MACROSETTORE} IS NULL OR {COL_MACROSETTORE} = '' OR {COL_MACROSETTORE} = 'Non Specificato')")
+                    if clean_macros: macro_conditions.append(f"{COL_MACROSETTORE} IN ({', '.join(['?']*len(clean_macros))})"); params_list.extend(clean_macros)
+                    if macro_conditions: where.append(f"({' OR '.join(macro_conditions)})")
+                if filter_fatturato_min_str:
+                    num_f = self.get_numeric_fatturato(filter_fatturato_min_str)
+                    if num_f is not None: where.append(f"{COL_FATTURATO_NUMERICO} >= ?"); params_list.append(num_f)
+                if filter_fatturato_max_str:
+                    num_f = self.get_numeric_fatturato(filter_fatturato_max_str)
+                    if num_f is not None: where.append(f"{COL_FATTURATO_NUMERICO} <= ?"); params_list.append(num_f)
+                
+                query = base_q + (" WHERE " + " AND ".join(where) if where else "")
+                sort_order_db = [s for s in self.sort_order if s[0] != COL_DISTANZA]
+                if sort_order_db:
+                    order_clauses = []
+                    for col, asc in sort_order_db:
+                        s_dir = "ASC" if asc else "DESC"
+                        if 'CASE' in col: order_clauses.append(f"{col} {s_dir}")
+                        else: order_clauses.append(f"{col} {'COLLATE NOCASE' if col in [COL_NOME_AZIENDA, COL_PROVINCIA, COL_COMUNE, COL_SETTORE] else ''} {s_dir}")
+                    if order_clauses: query += " ORDER BY " + ", ".join(order_clauses)
+                
+                rows = conn.cursor().execute(query, tuple(params_list)).fetchall()
+                
+                rows_with_distance = []
+                if coord_partenza and filter_raggio_km > 0:
+                    for row in rows:
+                        distanza = self._calcola_distanza(coord_partenza[0], coord_partenza[1], row[COL_LAT], row[COL_LON])
+                        if distanza <= filter_raggio_km: rows_with_distance.append({'data': row, 'distanza': distanza})
+                else:
+                    rows_with_distance = [{'data': row, 'distanza': float('inf')} for row in rows]
+
+                if any(s[0] == COL_DISTANZA for s in self.sort_order):
+                    is_desc = next((not s[1] for s in self.sort_order if s[0] == COL_DISTANZA), False)
+                    rows_with_distance.sort(key=lambda x: x['distanza'], reverse=is_desc)
+                
+                for item in rows_with_distance:
+                    vals = []
+                    for t_id, _, _, _, _, db_id in self.columns_display_config:
+                        if db_id == COL_DISTANZA: vals.append(f"{item['distanza']:.1f}" if item['distanza'] != float('inf') else "")
+                        elif t_id == COL_RATING: vals.append(str(int(item['data'][t_id])) if item['data'][t_id] else "Non Valutato")
+                        else: vals.append(item['data'][t_id] if item['data'][t_id] is not None else "")
+                    self.tree.insert('', tk.END, values=tuple(vals))
+
+                self.status_var.set(f"{len(rows_with_distance)} aziende caricate.")
+                self.update_tree_headers()
+
+        except Exception as e:
+            logging.error(f"Errore carica_dati: {e}", exc_info=True); messagebox.showerror("Errore DB",f"Errore nel caricamento: {e}")
+        finally: self.root.config(cursor="")
+
+    def update_tree_headers(self):
+        for col_id, head, _, _, _, _ in self.columns_display_config:
+            text = head
+            db_col_to_check = self.columns_map_tree_to_db.get(col_id, col_id)
+            for i, (col, asc) in enumerate(self.sort_order):
+                if ' '.join(str(col).split()) == ' '.join(str(db_col_to_check).split()):
+                    text += f" {'▲' if asc else '▼'}{i+1}"
+                    break
+            self.tree.heading(col_id, text=text)
+
+    def carica_dati_selezionati(self):
+        for item in self.tree_nearby.get_children(): self.tree_nearby.delete(item)
+        self.selected_company_coords = None
+        sel = self.tree.selection()
+        if not sel or len(sel)>1: return
+        try:
+            db_id = self.tree.item(sel[0],'values')[0]
+            with sqlite3.connect(self.DB_NAME) as conn:
+                conn.row_factory=sqlite3.Row
+                row=conn.execute(f"SELECT * FROM {TABLE_AZIENDE} WHERE {COL_ID}=?",(db_id,)).fetchone()
+                if row:
+                    self.pulisci_form(False); self.selected_db_id = row[COL_ID]
+                    for col_const, widget in self.entry_map.items():
+                        value = row[col_const] or ""
+                        if isinstance(widget, ttk.Combobox): widget.set(value if value else "Non Specificato")
+                        elif isinstance(widget, ttk.Entry): widget.delete(0, tk.END); widget.insert(0, value)
+                    self.text_note.delete('1.0', tk.END); self.text_note.insert('1.0', row[COL_NOTE] or "")
+                    self.combo_rating.set(str(int(row[COL_RATING])) if row[COL_RATING] else "Non Valutato")
+                    if row[COL_LAT] and row[COL_LON]: self.selected_company_coords = (row[COL_LAT], row[COL_LON])
+        except Exception as e: logging.error(f"Errore carica ID: {e}", exc_info=True)
+
+    def pulisci_form(self, clear_global_id=True):
+        for widget in self.entry_map.values():
+            if isinstance(widget, ttk.Entry): widget.delete(0, tk.END)
+            elif isinstance(widget, ttk.Combobox): widget.set("Non Specificato")
+        self.text_note.delete('1.0', tk.END)
+        self.combo_rating.set("Non Valutato")
+        if clear_global_id: self.selected_db_id = None; self.status_var.set("Form pulito.")
+        if COL_NOME_AZIENDA in self.entry_map: self.entry_map[COL_NOME_AZIENDA].focus_set()
+        for item in self.tree_nearby.get_children(): self.tree_nearby.delete(item)
+        self.selected_company_coords = None
+
+    def _get_form_data(self):
+        nome = self.entry_map[COL_NOME_AZIENDA].get().strip()
+        prov = self.entry_map[COL_PROVINCIA].get().strip().upper()
+        if not nome or (prov and len(prov)!=2): return None
+        macro_val = self.entry_map[COL_MACROSETTORE].get().strip()
+        dati = {
+            COL_NOME_AZIENDA: nome, COL_PROVINCIA: prov, COL_COMUNE: self.entry_map[COL_COMUNE].get().strip(),
+            COL_MACROSETTORE: macro_val if macro_val != "Non Specificato" else "",
+            COL_SETTORE: self.entry_map[COL_SETTORE].get().strip(), COL_FATTURATO: self.entry_map[COL_FATTURATO].get().strip(),
+            COL_FATTURATO_NUMERICO: self.get_numeric_fatturato(self.entry_map[COL_FATTURATO].get().strip()),
+            COL_DECISION_MAKER: self.entry_map[COL_DECISION_MAKER].get().strip(), COL_CONTATTO_DECISION_MAKER: self.entry_map[COL_CONTATTO_DECISION_MAKER].get().strip(),
+            COL_LINK_CARRIERE: self.entry_map[COL_LINK_CARRIERE].get().strip(), COL_NOTE: self.text_note.get('1.0', tk.END).strip(),
+            COL_SIC1: self.entry_map[COL_SIC1].get().strip(), COL_SIC2: self.entry_map[COL_SIC2].get().strip(),
+            COL_RATING: int(self.combo_rating.get()) if self.combo_rating.get().isdigit() else 0,
+            COL_TECH_STACK: self.entry_map[COL_TECH_STACK].get().strip()
+        }
+        coords = self.get_coords_from_address(dati.get(COL_COMUNE))
+        dati[COL_LAT] = coords[0] if coords else None
+        dati[COL_LON] = coords[1] if coords else None
+        if dati.get(COL_COMUNE) and not dati.get(COL_PROVINCIA):
+            dati[COL_PROVINCIA] = self._get_provincia_from_comune(dati[COL_COMUNE])
+        return dati
+
+    def salva_modifiche(self):
+        if not self.selected_db_id: return
+        dati = self._get_form_data()
+        if not dati: return
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                cur=conn.cursor()
+                cur.execute(f"UPDATE {TABLE_AZIENDE} SET {', '.join([f'{k}=?' for k in dati.keys()])} WHERE {COL_ID}=?", list(dati.values()) + [self.selected_db_id])
+                conn.commit()
+            self.pulisci_form(); self.applica_filtri()
+        except Exception as e: messagebox.showerror("Errore", f"{e}")
+
+    def aggiungi_azienda(self):
+        dati = self._get_form_data()
+        if not dati: return
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                cur=conn.cursor()
+                cols_ins = [k for k,v in dati.items() if v is not None and v != ""]
+                cur.execute(f"INSERT INTO {TABLE_AZIENDE} ({','.join(cols_ins)}) VALUES ({','.join(['?']*len(cols_ins))})", [dati[k] for k in cols_ins])
+                conn.commit()
+            self.pulisci_form(); self.applica_filtri()
+        except sqlite3.IntegrityError: messagebox.showerror("Errore", "Azienda già esistente.")
+        except Exception as e: messagebox.showerror("Errore", f"{e}")
+
+    def inserisci_timestamp(self):
+        self.text_note.insert(tk.INSERT, f"[{datetime.now().strftime('%d/%m/%Y %H:%M')}] ")
+
+    def elimina_selezionati(self):
+        items = self.tree.selection()
+        if not items: return
+        if not messagebox.askyesno("Conferma", f"Eliminare {len(items)} aziende?"): return
+        try:
+            ids = [self.tree.item(i, 'values')[0] for i in items]
+            with sqlite3.connect(self.DB_NAME) as conn:
+                conn.cursor().executemany(f"DELETE FROM {TABLE_AZIENDE} WHERE {COL_ID}=?", [(i,) for i in ids])
+                conn.commit()
+            self.applica_filtri()
+        except Exception as e: messagebox.showerror("Errore", f"{e}")
+
+    def seleziona_tutto(self): self.tree.selection_set(self.tree.get_children())
+    
+    def elimina_visibili(self):
+        items = self.tree.get_children()
+        if not items: return
+        if not messagebox.askyesno("ATTENZIONE", "Eliminare TUTTE le aziende visualizzate? Irreversibile."): return
+        try:
+            ids = [self.tree.item(i, 'values')[0] for i in items]
+            with sqlite3.connect(self.DB_NAME) as conn:
+                conn.cursor().executemany(f"DELETE FROM {TABLE_AZIENDE} WHERE {COL_ID}=?", [(i,) for i in ids])
+                conn.commit()
+            self.applica_filtri()
+        except Exception as e: messagebox.showerror("Errore", f"{e}")
+
+    def importa_csv(self):
+        fp = filedialog.askopenfilename(filetypes=[("CSV", "*.csv")])
+        if not fp: return
+        delim = self.entry_csv_delimiter.get() or ","
+        try:
+            df = pd.read_csv(fp, sep=delim, dtype=str)
+            df.fillna(".", inplace=True)
+            df = df.replace(r'^\s*$', '.', regex=True)
+            
+            inserted = 0
+            with sqlite3.connect(self.DB_NAME) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                for _, row in df.iterrows():
+                    data, nome = {}, row.get('NOME') or row.get('NOME AZIENDA') or row.get('Ragione Sociale')
+                    if not nome or nome == '.': continue
+                    for db_col, aliases in self.CSV_COL_MAP.items():
+                        for al in aliases:
+                            if al in [c.upper() for c in df.columns] and pd.notna(row.get(al)) and row.get(al) != '.':
+                                data[db_col] = str(row[al]).strip(); break
+                    if not data.get(COL_NOME_AZIENDA): data[COL_NOME_AZIENDA] = nome
+                    data[COL_FATTURATO_NUMERICO] = self.get_numeric_fatturato(data.get(COL_FATTURATO, ""))
+                    prov = data.get(COL_PROVINCIA, "").upper()
+                    data[COL_PROVINCIA] = prov[:2] if len(prov)>2 else prov
+                    coords = self.get_coords_from_address(data.get(COL_COMUNE))
+                    data[COL_LAT], data[COL_LON] = (coords[0], coords[1]) if coords else (None, None)
+                    if data.get(COL_COMUNE) and data.get(COL_COMUNE) != '.' and not data.get(COL_PROVINCIA): 
+                        data[COL_PROVINCIA] = self._get_provincia_from_comune(data[COL_COMUNE])
+                    
+                    cur = cursor
+                    cur.execute(f"SELECT {COL_ID} FROM {TABLE_AZIENDE} WHERE {COL_NOME_AZIENDA}=?", (data[COL_NOME_AZIENDA],))
+                    if cur.fetchone():
+                        update_cols = [f"{k}=?" for k,v in data.items() if v]
+                        if update_cols: cur.execute(f"UPDATE {TABLE_AZIENDE} SET {','.join(update_cols)} WHERE {COL_NOME_AZIENDA}=?", [v for v in data.values() if v] + [data[COL_NOME_AZIENDA]])
+                    else:
+                        ins_cols = [k for k,v in data.items() if v]
+                        if ins_cols: cur.execute(f"INSERT INTO {TABLE_AZIENDE} ({','.join(ins_cols)}) VALUES ({','.join(['?']*len(ins_cols))})", [data[k] for k in ins_cols])
+                        inserted += 1
+                conn.commit()
+            messagebox.showinfo("Successo", f"Importazione completata. Inserite {inserted} nuove aziende.")
+            self.applica_filtri(); self._update_coords_for_all_companies()
+        except Exception as e: messagebox.showerror("Errore", f"{e}")
+
+    def esporta_csv(self):
+        items = self.tree.get_children()
+        if not items: return
+        fp = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+        if not fp: return
+        try:
+            with open(fp, 'w', newline='', encoding='utf-8-sig') as f:
+                writer = csv.writer(f)
+                writer.writerow([self.tree.heading(c)['text'] for c in self.tree['columns']])
+                for item in items: writer.writerow(self.tree.item(item, 'values'))
+            messagebox.showinfo("Successo", "Esportato")
+        except Exception as e: messagebox.showerror("Errore", f"{e}")
+
+    def seleziona_microsettori(self):
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                settori = [r[0] for r in conn.execute(f"SELECT DISTINCT {COL_SETTORE} FROM {TABLE_AZIENDE} WHERE {COL_SETTORE} IS NOT NULL").fetchall()]
+        except: settori = []
+        dialog = MultiSelectDialog(self.root, "Microsettori", settori, self.selected_microsettori)
+        self.root.wait_window(dialog)
+        if dialog.result is not None: self.selected_microsettori = dialog.result; self.applica_filtri()
+
+    def seleziona_sic(self, tipo='sic1'):
+        items = self.sic1_cache if tipo == 'sic1' else self.sic2_cache
+        current_sel = self.selected_sic1 if tipo == 'sic1' else self.selected_sic2
+        if not items: return
+        dialog = MultiSelectDialog(self.root, f"Seleziona SIC", items, current_sel)
+        self.root.wait_window(dialog)
+        if dialog.result is not None:
+            if tipo == 'sic1': self.selected_sic1 = dialog.result
+            else: self.selected_sic2 = dialog.result
+            self.applica_filtri()
+
+    def applica_filtri(self, event=None):
+        macros = [m for m, var in self.macro_check_vars.items() if var.get()]
+        raggio = int(self.filter_raggio_combobox.get().split()[0]) if self.filter_raggio_combobox.get() else 0
+        prov_list = [p.strip().upper() for p in self.filter_provincia_entry.get().split(',')] if self.filter_provincia_entry.get() else []
+        provs = []
+        for p in prov_list:
+            if p in PROVINCE_SIGLE_MAP.values(): provs.append(next(k for k,v in PROVINCE_SIGLE_MAP.items() if v.lower() == p.lower()))
+            else: provs.append(p)
+            
+        self.carica_dati(
+            filter_nome=self.filter_nome_entry.get(), filter_comune=self.filter_comune_entry.get(),
+            filter_province=provs, filter_microsettori=self.selected_microsettori, filter_macrosettori=macros,
+            filter_fatturato_min_str=self.filter_fatturato_min_entry.get(), filter_fatturato_max_str=self.filter_fatturato_max_entry.get(),
+            filter_partenza=self.filter_partenza_entry.get(), filter_raggio_km=raggio,
+            filter_sic1=self.selected_sic1, filter_sic2=self.selected_sic2
+        )
+
+    def mostra_tutto(self):
+        self.filter_nome_entry.delete(0, tk.END); self.filter_comune_entry.delete(0, tk.END)
+        self.filter_provincia_entry.delete(0, tk.END); self.filter_fatturato_min_entry.delete(0, tk.END)
+        self.filter_fatturato_max_entry.delete(0, tk.END); self.filter_partenza_entry.delete(0, tk.END)
+        self.filter_raggio_combobox.set(''); self.selected_microsettori, self.selected_sic1, self.selected_sic2 = [], []
+        for var in self.macro_check_vars.values(): var.set(False)
+        self.applica_filtri()
+
+    def cerca_aziende_vicine(self):
+        if not self.selected_company_coords: messagebox.showwarning("Errore", "Seleziona prima un'azienda centro."); return
+        try: km = int(self.nearby_radius_combo.get().split()[0])
+        except: return
+        lat, lon = self.selected_company_coords
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                rows = conn.execute(f"SELECT {COL_NOME_AZIENDA}, {COL_COMUNE}, {COL_FATTURATO}, {COL_LAT}, {COL_LON} FROM {TABLE_AZIENDE} WHERE {COL_LAT} IS NOT NULL").fetchall()
+            nearby = []
+            for r in rows:
+                d = self._calcola_distanza(lat, lon, r[3], r[4])
+                if 0.1 < d <= km: nearby.append((r[0], r[1], r[2], d))
+            nearby.sort(key=lambda x: x[3])
+            self.nearby_companies_data = nearby
+            for i in self.tree_nearby.get_children(): self.tree_nearby.delete(i)
+            for item in nearby: self.tree_nearby.insert('', tk.END, values=(item[0], item[1], item[2], f"{item[3]:.1f}"))
+        except Exception as e: logging.error(e)
+
+    def _filter_nearby_companies(self, event=None):
+        if not self.nearby_companies_data: return
+        txt = self.nearby_search_entry.get().lower(); sec = self.nearby_sector_entry.get().lower()
+        min_f = self.get_numeric_fatturato(self.nearby_fatt_min_entry.get()) or 0
+        max_f = self.get_numeric_fatturato(self.nearby_fatt_max_entry.get()) or float('inf')
+        
+        for i in self.tree_nearby.get_children(): self.tree_nearby.delete(i)
+        for c in self.nearby_companies_data:
+            c_f = self.get_numeric_fatturato(c[2]) or 0
+            if (txt in c[0].lower() or txt in c[1].lower()) and min_f <= c_f <= max_f:
+                self.tree_nearby.insert('', tk.END, values=(c[0], c[1], c[2], f"{c[3]:.1f}"))
+
+    # ==========================================
+    # LOGICA TAB 4: DATABASE DIGITAL (WEB CHASE E MATCHING)
+    # ==========================================
+    def importa_webchase_digital(self):
+        fp = filedialog.askopenfilename(title="Seleziona Web Chase CSV", filetypes=[("CSV", "*.csv")])
+        if not fp: return
+        try:
+            try: df = pd.read_csv(fp, encoding='utf-8-sig', sep=None, engine='python')
+            except: df = pd.read_csv(fp, encoding='latin1', sep=None, engine='python')
+            df.columns = [c.strip().upper() for c in df.columns]
+            
+            agg_rules = {
+                'C. TECNICHE': lambda x: "; ".join(set([str(val).strip() for val in x if pd.notna(val) and str(val).strip() != "."])),
+                'SEDE': 'last',
+                'RUOLO': lambda x: ", ".join(set([str(val).strip() for val in x if pd.notna(val)]))
+            }
+            col_req = ['NOME AZIENDA', 'C. TECNICHE', 'SEDE', 'RUOLO']
+            for col in col_req:
+                if col not in df.columns: df[col] = ''
+                
+            df_grouped = df.groupby('NOME AZIENDA').agg(agg_rules).reset_index()
+            
+            inserted, updated = 0, 0
+            with sqlite3.connect(self.DB_NAME) as conn:
+                cursor = conn.cursor()
+                for _, row in df_grouped.iterrows():
+                    nome = str(row['NOME AZIENDA']).strip()
+                    if not nome or nome.lower() in ["", ".", "n.d.", "nd"]: continue
+                        
+                    raw_stack = str(row.get('C. TECNICHE', '')).replace(';', ',')
+                    stack_list = sorted(list(set([t.strip() for t in raw_stack.split(',') if t.strip()])))
+                    final_stack = ", ".join(stack_list)
+                    
+                    comune_raw = str(row.get('SEDE', '')).split('(')[0].strip()
+                    coords = self.get_coords_from_address(comune_raw)
+                    prov = self._get_provincia_from_comune(comune_raw)
+                    
+                    cursor.execute(f"SELECT {COL_ID}, {COL_TECH_STACK} FROM {TABLE_DIGITAL} WHERE {COL_NOME_AZIENDA}=?", (nome,))
+                    existing = cursor.fetchone()
+                    
+                    if existing:
+                        old_stack = str(existing[1] or "")
+                        combined_stack = set([t.strip() for t in old_stack.split(',') if t.strip()])
+                        combined_stack.update(stack_list)
+                        new_stack_str = ", ".join(sorted(list(combined_stack)))
+                        
+                        cursor.execute(f"UPDATE {TABLE_DIGITAL} SET {COL_TECH_STACK}=?, {COL_COMUNE}=?, {COL_PROVINCIA}=?, {COL_LAT}=?, {COL_LON}=? WHERE {COL_ID}=?", 
+                                       (new_stack_str, comune_raw, prov, coords[0] if coords else None, coords[1] if coords else None, existing[0]))
+                        updated += 1
+                    else:
+                        cursor.execute(f"INSERT INTO {TABLE_DIGITAL} ({COL_NOME_AZIENDA}, {COL_TECH_STACK}, {COL_COMUNE}, {COL_PROVINCIA}, {COL_LAT}, {COL_LON}, {COL_NOTE}) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                       (nome, final_stack, comune_raw, prov, coords[0] if coords else None, coords[1] if coords else None, f"Da WebChase: {row.get('RUOLO','')}"))
+                        inserted += 1
+                conn.commit()
+            messagebox.showinfo("Import Digital", f"Processate {len(df_grouped)} aziende.\nInserite: {inserted}\nAggiornate: {updated}")
+            self.carica_dati_digital()
+        except Exception as e: 
+            messagebox.showerror("Errore", f"Errore Web Chase: {e}")
+
+    # AZIONE 4: Sincronizzazione Globale WebChase -> CRM
+    def sincronizza_tutto_digital_crm(self):
+        if not messagebox.askyesno("Conferma Sync", "Vuoi sincronizzare l'intero Database Digital (Tab 4) col CRM Principale (Tab 1)?"):
+            return
+        
+        self.root.config(cursor="watch")
+        self.root.update_idletasks()
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                
+                # Fetch CRM Companies for fuzzy matching
+                cursor.execute(f"SELECT {COL_ID}, {COL_NOME_AZIENDA}, {COL_TECH_STACK} FROM {TABLE_AZIENDE}")
+                crm_aziende = cursor.fetchall()
+                
+                crm_dict = {}
+                for r in crm_aziende:
+                    clean_name = str(r[COL_NOME_AZIENDA]).lower().replace(' srl', '').replace(' s.r.l.', '').replace(' spa', '').replace(' s.p.a.', '').replace(' group', '').strip()
+                    crm_dict[clean_name] = r
+
+                # Fetch Digital Companies
+                cursor.execute(f"SELECT * FROM {TABLE_DIGITAL}")
+                digital_aziende = cursor.fetchall()
+
+                inserted = 0
+                updated = 0
+
+                for row_dig in digital_aziende:
+                    dig_name = str(row_dig[COL_NOME_AZIENDA]).strip()
+                    dig_name_clean = dig_name.lower().replace(' srl', '').replace(' s.r.l.', '').replace(' spa', '').replace(' s.p.a.', '').replace(' group', '').strip()
+                    dig_stack = str(row_dig[COL_TECH_STACK] or "").strip()
+
+                    matches = difflib.get_close_matches(dig_name_clean, list(crm_dict.keys()), n=1, cutoff=0.75)
+                    
+                    if matches:
+                        # UPDATE
+                        crm_row = crm_dict[matches[0]]
+                        old_stack = str(crm_row[COL_TECH_STACK] or "").strip()
+                        combined_stack = set([t.strip() for t in old_stack.split(',') if t.strip()])
+                        combined_stack.update([t.strip() for t in dig_stack.split(',') if t.strip()])
+                        new_stack_str = ", ".join(sorted(list(combined_stack)))
+
+                        cursor.execute(f"UPDATE {TABLE_AZIENDE} SET {COL_TECH_STACK}=?, {COL_NOME_AZIENDA}=? WHERE {COL_ID}=?", (new_stack_str, dig_name, crm_row[COL_ID]))
+                        updated += 1
+                    else:
+                        # INSERT
+                        cols_to_copy = [c for c in row_dig.keys() if c != COL_ID]
+                        vals_to_insert = [row_dig[c] for c in cols_to_copy]
+                        placeholders = ",".join(["?"] * len(cols_to_copy))
+                        col_names = ",".join(cols_to_copy)
+                        
+                        cursor.execute(f"INSERT INTO {TABLE_AZIENDE} ({col_names}) VALUES ({placeholders})", vals_to_insert)
+                        inserted += 1
+
+                conn.commit()
+            
+            messagebox.showinfo("Sync CRM", f"Sincronizzazione Completata!\n\nNuove aziende inserite: {inserted}\nAziende CRM aggiornate: {updated}")
+            self.applica_filtri() # Aggiorna Tab 1
+        except Exception as e:
+            messagebox.showerror("Errore Sync", f"Si è verificato un errore: {e}")
+            logging.error(f"Errore Sync: {e}", exc_info=True)
+        finally:
+            self.root.config(cursor="")
+
+    def promuovi_a_crm_principale(self):
+        sel = self.tree_digital.selection()
+        if not sel:
+            messagebox.showwarning("Attenzione", "Seleziona un'azienda dal Database Digital da promuovere.")
+            return
+        
+        db_id = self.tree_digital.item(sel[0], 'values')[0]
+        
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                
+                cursor.execute(f"SELECT * FROM {TABLE_DIGITAL} WHERE {COL_ID}=?", (db_id,))
+                row_digital = cursor.fetchone()
+                if not row_digital: return
+                
+                nome_azienda = row_digital[COL_NOME_AZIENDA]
+                digital_stack = str(row_digital[COL_TECH_STACK] or "").strip()
+                
+                cursor.execute(f"SELECT {COL_ID}, {COL_TECH_STACK} FROM {TABLE_AZIENDE} WHERE LOWER({COL_NOME_AZIENDA}) = ?", (nome_azienda.lower(),))
+                existing = cursor.fetchone()
+                
+                if existing:
+                    old_stack = str(existing[COL_TECH_STACK] or "").strip()
+                    combined_stack = set([t.strip() for t in old_stack.split(',') if t.strip()])
+                    combined_stack.update([t.strip() for t in digital_stack.split(',') if t.strip()])
+                    new_stack_str = ", ".join(sorted(list(combined_stack)))
+                    
+                    cursor.execute(f"UPDATE {TABLE_AZIENDE} SET {COL_TECH_STACK}=? WHERE {COL_ID}=?", (new_stack_str, existing[COL_ID]))
+                    messagebox.showinfo("Promozione CRM", f"L'azienda '{nome_azienda}' esiste già nel CRM.\nLe competenze tecniche sono state aggiornate/unite.")
+                else:
+                    cols_to_copy = [c for c in row_digital.keys() if c != COL_ID]
+                    vals_to_insert = [row_digital[c] for c in cols_to_copy]
+                    
+                    placeholders = ",".join(["?"] * len(cols_to_copy))
+                    col_names = ",".join(cols_to_copy)
+                    
+                    cursor.execute(f"INSERT INTO {TABLE_AZIENDE} ({col_names}) VALUES ({placeholders})", vals_to_insert)
+                    messagebox.showinfo("Promozione CRM", f"L'azienda '{nome_azienda}' è stata promossa con successo come nuova voce nel CRM principale.")
+                    
+                conn.commit()
+            self.applica_filtri() 
+        except Exception as e:
+            messagebox.showerror("Errore", f"Si è verificato un errore durante la promozione: {e}")
+
+    def carica_dati_digital(self):
+        for i in self.tree_digital.get_children(): self.tree_digital.delete(i)
+        
+        # Filtri
+        f_nome = self.filter_nome_t4.get().lower().strip()
+        f_comune = self.filter_comune_t4.get().lower().strip()
+        f_stack = self.filter_stack_t4.get().lower().strip()
+        f_prov = self.filter_prov_t4.get().upper().strip()
+
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                conn.row_factory = sqlite3.Row
+                
+                query = f"SELECT * FROM {TABLE_DIGITAL} WHERE 1=1"
+                params = []
+                
+                if f_nome: query += f" AND LOWER({COL_NOME_AZIENDA}) LIKE ?"; params.append(f"%{f_nome}%")
+                if f_comune: query += f" AND LOWER({COL_COMUNE}) LIKE ?"; params.append(f"%{f_comune}%")
+                if f_prov: query += f" AND {COL_PROVINCIA} = ?"; params.append(f_prov)
+                if f_stack: query += f" AND LOWER({COL_TECH_STACK}) LIKE ?"; params.append(f"%{f_stack}%")
+                
+                query += f" ORDER BY {COL_ID} DESC"
+                
+                rows = conn.execute(query, params).fetchall()
+                for row in rows:
+                    vals = []
+                    for t_id, _, _, _, _, db_id in self.columns_display_config:
+                        if db_id == COL_DISTANZA: vals.append("")
+                        elif t_id == COL_RATING: vals.append(str(int(row[t_id])) if row[t_id] else "Non Valutato")
+                        else: vals.append(row[db_id] if row[db_id] is not None else "")
+                    vals.append("?") # Match_Proattivo
+                    self.tree_digital.insert('', tk.END, values=tuple(vals))
+            self.status_var.set(f"{len(rows)} aziende digital caricate.")
+        except Exception as e:
+            logging.error(f"Errore carica_dati_digital: {e}", exc_info=True)
+
+    # AZIONE 5: Algoritmo di Scoring Indipendente
+    def _ottieni_candidati_per_posizione(self, db_id):
+        try:
+            with sqlite3.connect(self.DB_NAME) as conn:
+                conn.row_factory = sqlite3.Row
+                row_digital = conn.execute(f"SELECT * FROM {TABLE_DIGITAL} WHERE {COL_ID}=?", (db_id,)).fetchone()
+                
+            if not row_digital: return None, None, []
+            
+            pos_nome_az = row_digital[COL_NOME_AZIENDA]
+            lat_pos = row_digital[COL_LAT]
+            lon_pos = row_digital[COL_LON]
+            stack_posizione_str = str(row_digital[COL_TECH_STACK] or "").lower()
+            stack_pos_set = set([t.strip() for t in stack_posizione_str.split(',') if t.strip()])
+            
+            pos_ruolo_str = str(row_digital[COL_NOTE] or "Posizione Web Chase").lower().replace("da webchase:", "").replace("ruoli:", "").strip()
+            pos_spec = "full" if "full" in pos_ruolo_str else ("front" if "front" in pos_ruolo_str else ("back" if "back" in pos_ruolo_str else ""))
+            
+            risultati = []
+            
+            if self.df_candidati is None or self.df_candidati.empty:
+                return pos_nome_az, pos_ruolo_str, risultati
+
+            for idx, cand in self.df_candidati.iterrows():
+                cand_loc = str(cand.get('Località_Norm', '')).strip()
+                cand_az_attuale = str(cand.get('Azienda', '')).lower().strip()
+                
+                # Hard Filters 1
+                if cand_loc == "." or cand_az_attuale == pos_nome_az.lower(): continue
+                
+                coords_cand = self.get_coords_from_address(cand_loc)
+                if not coords_cand: continue
+                
+                distanza = self._calcola_distanza(lat_pos, lon_pos, coords_cand[0], coords_cand[1])
+                # Hard Filter 2: Max 50km
+                if distanza > 50.0: continue
+                
+                cand_stack_str = str(cand.get('Stack_Norm', '')).lower().strip()
+                cand_stack_set = set([t.strip() for t in cand_stack_str.split(',') if t.strip()])
+                tech_in_comune = stack_pos_set.intersection(cand_stack_set)
+                
+                # Hard Filter 3: Almeno 1 tech in comune
+                if len(tech_in_comune) == 0 and len(stack_pos_set) > 0: continue
+                
+                cand_titolo = str(cand.get('Job title', '')).lower().strip()
+                cand_spec = "full" if "full" in cand_titolo else ("front" if "front" in cand_titolo else ("back" if "back" in cand_titolo else ""))
+                
+                # Scoring
+                spec_score = 0
+                if pos_spec == "front" and cand_spec in ["front", "full"]: spec_score = 30
+                elif pos_spec == "back" and cand_spec in ["back", "full"]: spec_score = 30
+                elif pos_spec == "full" and cand_spec == "full": spec_score = 30
+                elif pos_spec == "": spec_score = 15
+                
+                stack_score = len(tech_in_comune) * 15
+                sim_ruolo = difflib.SequenceMatcher(None, pos_ruolo_str, cand_titolo).ratio() * 30
+                penalita_dist = distanza * 0.2
+                
+                score_finale = spec_score + stack_score + sim_ruolo - penalita_dist
+                
+                risultati.append({
+                    'Candidato': cand.get('Nome', 'N.D.'),
+                    'Azienda': cand.get('Azienda', 'N.D.'),
+                    'Job Title': cand.get('Job title', 'N.D.'),
+                    'Distanza': distanza,
+                    'Stack Match': ", ".join(tech_in_comune).title(),
+                    'Score': score_finale
+                })
+                
+            risultati.sort(key=lambda x: x['Score'], reverse=True)
+            return pos_nome_az, pos_ruolo_str, risultati
+            
+        except Exception as e:
+            logging.error(f"Errore helper match: {e}", exc_info=True)
+            return None, None, []
+
+    # AZIONE 6: Bottoni Reverse Radar
+    def trova_candidati_per_posizione(self, event=None):
+        sel = self.tree_digital.selection()
+        if not sel:
+            messagebox.showwarning("Attenzione", "Seleziona prima una ricerca attiva dal Database Digital (Tab 4).")
+            return
+            
+        if self.df_candidati is None or self.df_candidati.empty:
+            messagebox.showwarning("Attenzione", "Devi prima importare i candidati IT nel Tab 2.")
+            return
+
+        db_id = self.tree_digital.item(sel[0], 'values')[0]
+        
+        self.status_var.set("Calcolo match in corso...")
+        self.root.config(cursor="watch")
+        self.root.update_idletasks()
+        
+        pos_nome_az, pos_ruolo_str, risultati = self._ottieni_candidati_per_posizione(db_id)
+        
+        self.status_var.set("Pronto.")
+        self.root.config(cursor="")
+        
+        if pos_nome_az:
+            TargetCandidatesDialog(self.root, risultati, pos_nome_az, pos_ruolo_str)
+
+    def rileva_match_globale_t4(self):
+        if self.df_candidati is None or self.df_candidati.empty:
+            messagebox.showwarning("Attenzione", "Devi prima importare i candidati IT nel Tab 2.")
+            return
+
+        self.root.config(cursor="watch")
+        self.root.update_idletasks()
+        try:
+            for item in self.tree_digital.get_children():
+                db_id = self.tree_digital.item(item, 'values')[0]
+                _, _, cands = self._ottieni_candidati_per_posizione(db_id)
+                
+                count = sum(1 for c in cands if c['Score'] >= 60.0)
+                val = f"🔥 {count} Match validi" if count > 0 else "0 Match"
+                
+                # Update specific column (index is length of display config = the new appended column)
+                col_idx = len(self.columns_display_config) 
+                current_vals = list(self.tree_digital.item(item, 'values'))
+                if len(current_vals) > col_idx:
+                    current_vals[col_idx] = val
+                    self.tree_digital.item(item, values=current_vals)
+                    
+            messagebox.showinfo("Radar Globale", "Calcolo match proattivo completato per tutte le aziende visualizzate.")
+        except Exception as e:
+            messagebox.showerror("Errore", f"Errore durante il calcolo globale: {e}")
+        finally:
+            self.root.config(cursor="")
+
+    def run(self):
+        self.root.mainloop()
+
+if __name__ == '__main__':
+    root = tk.Tk()
+    app = MainApp(root)
+    try:
+        app.run()
+    except Exception as e:
+        logging.critical(f"Errore fatale non gestito: {e}", exc_info=True)
+        messagebox.showerror("Errore Fatale", f"Si è verificato un errore critico: {e}\nL'applicazione verrà chiusa.")
